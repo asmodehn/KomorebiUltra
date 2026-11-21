@@ -24,6 +24,7 @@ The sequenced plan for it is `docs/goose-roadmap.md`.
 |---|---|
 | Spike (measurements, harness) | **done**, committed (`6e42306`) |
 | Roadmap **T1** (re-runnable gate) | **done**: 12/12 three runs in a row; MCP command and prompt file configurable; every run saved as JSON |
+| Roadmap **T2** (fake ACP agent) | **done**: two-turn session in 0.4 s, handshake counted in JSONL, cancel switch verified |
 | Design doc | **written**, updated with no-skills numbers and the prompt fix |
 | Sequenced plan | **written** (`docs/goose-roadmap.md`) |
 | Goose skills patch | **built and measured** on a scratch branch of the fork |
@@ -175,11 +176,11 @@ python3 probe-acp.py override
 Follow `docs/goose-roadmap.md`. T1 is done; the frontier in the recommended
 order is now:
 
-1. **T2** — fake ACP agent, so transport work needs no model.
-2. **B3** — accessibility probe; the biggest unknown, and it can reshape B4.
-3. **B1** — `agent-tools` MCP crate + `get_active_window` (note: the Linux path
+1. **B3** — accessibility probe; the biggest unknown, and it can reshape B4.
+2. **B1** — `agent-tools` MCP crate + `get_active_window` (note: the Linux path
    does not exist yet; `desktop_active_window()` is Windows-only).
-4. **A1** — session decision logic, pure and unit-tested.
-5. **A2** — session actor + handshake, dark.
+3. **A1** — session decision logic, pure and unit-tested.
+4. **A2** — session actor + handshake, dark.
+5. **B2** — `open_app` and `emote` tools.
 
 Do not start with deletions. `R1` exists to stop that.

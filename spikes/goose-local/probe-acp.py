@@ -29,6 +29,19 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 GOOSE = os.environ.get("GOOSE", "/home/alexv/src/goose/target/release/goose")
 PY = "/usr/bin/python3"
+# `--agent PATH` swaps Goose for a scripted fixture (T2). The rest of the CLI is
+# unchanged, so `probe-acp.py --agent fake-acp.py override` exercises the exact
+# handshake the real ACP path uses.
+ARGV = sys.argv[1:]
+_agents = [i for i, a in enumerate(ARGV) if a == "--agent"]
+AGENT_ARGV = [GOOSE, "acp"]
+if _agents:
+    i = _agents[0]
+    if i + 1 >= len(ARGV):
+        raise SystemExit("--agent needs a path")
+    agent = ARGV[i + 1]
+    AGENT_ARGV = [PY, agent] if agent.endswith(".py") else [agent]
+    ARGV = ARGV[:i] + ARGV[i + 2:]
 
 # The MCP server Goose should spawn. Defaults to the Python stand-in; set
 # MCP_CMD to point the same script at the real server, e.g.
@@ -165,7 +178,7 @@ class Acp:
         t0 = time.time()
         self._t0 = t0
         self.proc = subprocess.Popen(
-            [GOOSE, "acp"],
+            AGENT_ARGV,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -355,7 +368,7 @@ def main():
         "what am i working on right now? answer in one sentence.",
         "and what's a good name for a cat? one short sentence.",
     ]
-    modes = sys.argv[1:] or ["default", "explicit", "recipe", "override"]
+    modes = ARGV or ["default", "explicit", "recipe", "override"]
     for mode in modes:
         print(f"\n== {mode} ==")
         t0 = time.time()
@@ -366,6 +379,9 @@ def main():
         for i, (dt, ttft) in enumerate(turns, 1):
             ft = f"{ttft:.2f}s" if ttft is not None else "n/a"
             print(f"   turn {i}: first token {ft}   total {dt:.1f}s")
+        if AGENT_ARGV != [GOOSE, "acp"]:
+            print("   fixture agent: no Goose session or llm_request log to inspect")
+            continue
         sid, calls = tool_calls_since(t0)
         if sid:
             summary = [f"{n}({json.dumps(a, ensure_ascii=False)})" for n, a in calls]

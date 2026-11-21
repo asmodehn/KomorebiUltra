@@ -48,7 +48,9 @@ spikes/goose-local/
   probe-acp.py    ACP client: modes `default`, `explicit`, `recipe`, `override`
   matrix.py       12 tool-selection prompts through one ACP session, scored
   fake-mcp.py     4-tool stdio MCP stand-in for Komorebi's surface
-  results/        raw JSON from each run
+  fake-acp.py     scripted ACP agent: no model, no Goose, cancel switch
+  prompts/        the persona sent as system-prompt override
+  results/        raw JSON / JSONL from each run
 ```
 
 ## Running it
@@ -58,6 +60,9 @@ cd spikes/goose-local
 ./serve.sh            # blocks; leave it in one terminal
 python3 bench.py      # raw API, H1–H4
 ./probe-goose.sh      # after goose-cli is built
+
+# protocol work without a model: one child, two turns, 0.4 s
+python3 probe-acp.py --agent fake-acp.py override
 
 # the ACP path (what ships)
 export GOOSE_PROVIDER=openai GOOSE_MODEL=local \

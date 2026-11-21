@@ -86,7 +86,7 @@ C2 + C3 + a soak period ──> R1 ──> R2 ──> R3
 | Card | Start it if… |
 |---|---|
 | **T1** | ~~you want the measuring stick before touching anything~~ **done 2026-11-17** |
-| **T2** | you want to test transport work without a model or Goose |
+| **T2** | ~~you want to test transport work without a model or Goose~~ **done 2026-11-17** |
 | **B1** | you want the tool seam to exist (it needs no other card) |
 | **B3** | you want to retire the biggest unknown early |
 | **S1** | you are working on the UI and none of the above |
@@ -144,6 +144,13 @@ changing any prompt.
 ---
 
 ### T2 — Fake ACP agent
+
+**Status: done 2026-11-17.** `probe-acp.py --agent fake-acp.py override` runs a
+two-turn session in 0.4 s; the recorded JSONL has exactly one `initialize`, one
+`session/new`, one `system-prompt/set` and two `session/prompt` requests.
+`FAKE_ACP_IGNORE_CANCEL=1` was checked both ways: with it off, one chunk is
+emitted and the prompt is answered with `cancelled`; with it on, all six chunks
+arrive and the prompt succeeds.
 
 **Track** gates · **Dark** n/a · **Depends** — · **Size** S
 
