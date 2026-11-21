@@ -1,0 +1,16 @@
+[package]
+name = "komorebi-agent-tools"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "komorebi_agent_tools"
+path = "src/lib.rs"
+
+[[bin]]
+name = "komorebi-agent-tools"
+path = "src/main.rs"
+
+[dependencies]
+serde_json.workspace = true

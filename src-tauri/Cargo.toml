@@ -4,6 +4,7 @@ members = [
     ".",
     "crates/llm",
     "crates/cloud",
+    "crates/agent-tools",
     "crates/router",
     "crates/voice",
     "crates/skills",
