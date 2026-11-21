@@ -1,0 +1,53 @@
+{
+  "at": "2026-11-20T09:20:45+0100",
+  "bus": "unix:path=/run/user/1000/at-spi/bus_1",
+  "walk_ms": 4,
+  "max_nodes": 2000,
+  "apps": [
+    {
+      "app": "xdg-desktop-portal-gtk",
+      "bus": ":1.1",
+      "nodes": 1,
+      "text_nodes": 0,
+      "text_chars": 0,
+      "token_estimate": 0,
+      "latency_ms": 2,
+      "errors": {
+        "InterfaceNotFoundError": "interface not found on this object: org.a11y.atspi.Text"
+      },
+      "samples": [
+        {
+          "depth": 0,
+          "role": "application",
+          "name": "xdg-desktop-portal-gtk",
+          "text": "",
+          "under": ""
+        }
+      ]
+    },
+    {
+      "app": "evolution-alarm-notify",
+      "bus": ":1.0",
+      "nodes": 1,
+      "text_nodes": 0,
+      "text_chars": 0,
+      "token_estimate": 0,
+      "latency_ms": 1,
+      "errors": {
+        "InterfaceNotFoundError": "interface not found on this object: org.a11y.atspi.Text"
+      },
+      "samples": [
+        {
+          "depth": 0,
+          "role": "application",
+          "name": "evolution-alarm-notify",
+          "text": "",
+          "under": ""
+        }
+      ]
+    }
+  ],
+  "x_windows": [
+    "0x00600006  0 asmokom asmodehn.kdbx [Locked] - KeePassXC"
+  ]
+}

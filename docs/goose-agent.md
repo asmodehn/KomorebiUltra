@@ -138,8 +138,22 @@ button "Run" (1180,20 60x28)
 ```
 
 100–300 tokens, diffable between ticks, and enough for the agent to reason
-about. OCR is the fallback for canvases; a VLM is used only when a targeted
-question ("read any error text verbatim") cannot be answered from the tree.
+about.
+
+**Measured on this host (2026-11-20): that tree does not exist.** The AT-SPI
+registry has two application roots with one node and zero text each; the only
+visible window (KeePassXC, Qt/Xwayland) is not registered because no Qt SPI
+bridge is installed. A full walk takes 4 ms and finds 0 text nodes. So a11y
+cannot be the primary text source in the shipped design. The order is now:
+
+1. **Window identity** — app and title from the platform (B1).
+2. **Local OCR** of the focused window's capture, for visible text.
+3. **VLM**, on demand and text-returning, only for a targeted question that OCR
+   cannot answer.
+
+How to capture a Wayland window on COSMIC is itself unverified; B4 starts with
+that question. The semantic map above remains the *output shape*, not a promise
+about where the text comes from.
 
 ### D5 — Skills stay above the agent
 

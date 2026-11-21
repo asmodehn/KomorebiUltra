@@ -88,7 +88,7 @@ C2 + C3 + a soak period ──> R1 ──> R2 ──> R3
 | **T1** | ~~you want the measuring stick before touching anything~~ **done 2026-11-17** |
 | **T2** | ~~you want to test transport work without a model or Goose~~ **done 2026-11-17** |
 | **B1** | you want the tool seam to exist (it needs no other card) |
-| **B3** | you want to retire the biggest unknown early |
+| **B3** | ~~you want to retire the biggest unknown early~~ **done 2026-11-20 (negative)** |
 | **S1** | you are working on the UI and none of the above |
 | **S2** | you like pure functions and recorded fixtures |
 
@@ -344,6 +344,22 @@ the event schema and change the writer.
 
 ### B3 — Accessibility probe (question)
 
+**Status: done 2026-11-20, negative result.** On this host (COSMIC, Wayland)
+the AT-SPI registry has exactly two application roots — `xdg-desktop-portal-gtk`
+and `evolution-alarm-notify` — each with **one node and zero text**. The only
+visible window (KeePassXC, Qt on Xwayland) is not registered at all; no Qt SPI
+bridge is installed. Whole-tree walk: **4 ms**, 0 text nodes. Measured by
+`spikes/goose-local/a11y-probe.py` (results in `results/a11y-*.json`).
+
+So a11y is a **no-go as the primary text source** here. It does not mean text is
+unavailable; it means the fallback is not a fallback. B4 must be recut before it
+starts: window identity first, then a local text extractor (OCR of the focused
+window), with a VLM only for targeted questions. Electron, Firefox, GTK4 and
+Wayland-native app classes remain **untested** — sample them in the headless
+sandbox from `origin/feat/agent-harness`, never on the operator's desktop. A
+new card should settle how to capture a Wayland window on COSMIC before B4 can
+promise any text at all.
+
 **Track** tools · **Dark** n/a (spike) · **Depends** — · **Size** M
 
 **Why.** The screen map is the one part of the design with no measurement
@@ -377,10 +393,15 @@ Linux path X11-only, or move the VLM card (S6, unplanned) forward.
 **Why.** The agent's only eye. The spike's stand-in returned a hand-written
 tree; the real one has to come from the desktop.
 
-**Change.** A `screen` module in `agent-tools` that renders the design's
-semantic map: window line (app, title, size, focused), panes, text with line
-numbers where available, buttons. Cap by tokens, keep the focused pane verbatim,
-truncate the rest. One MCP tool, `look_at_screen`, no arguments.
+**Change.** B3 showed there is no accessible tree to format on this host, so
+this card now starts with a **capture probe**: can the focused window be
+captured at all on COSMIC/Wayland (portal, compositor protocol, Xwayland fallback),
+and can OCR run on it locally? Only then render the design's semantic map: window
+line (app, title, size, focused), text blocks with positions, buttons. Cap by
+tokens, keep the focused window's text verbatim, truncate the rest. One MCP
+tool, `look_at_screen`, no arguments. If capture proves impossible, the tool
+returns the window identity plus an honest "text unavailable" sentence — never
+an empty string and never a guess.
 
 **Done when**
 
@@ -390,8 +411,9 @@ truncate the rest. One MCP tool, `look_at_screen`, no arguments.
   string.
 * Latency is recorded; if it exceeds ~150 ms, it is cached per tick.
 
-**If the ground moved.** If B3 says a11y is thin, v1 returns the window/pane
-skeleton plus whatever text exists; OCR is a later card, not a rewrite.
+**If the ground moved.** B3 already moved. Do not format an accessibility tree
+that does not exist; do not silently substitute a VLM for text either. Record
+which capture path works and what it costs, then choose OCR vs VLM with numbers.
 
 ---
 

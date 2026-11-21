@@ -25,6 +25,7 @@ The sequenced plan for it is `docs/goose-roadmap.md`.
 | Spike (measurements, harness) | **done**, committed (`6e42306`) |
 | Roadmap **T1** (re-runnable gate) | **done**: 12/12 three runs in a row; MCP command and prompt file configurable; every run saved as JSON |
 | Roadmap **T2** (fake ACP agent) | **done**: two-turn session in 0.4 s, handshake counted in JSONL, cancel switch verified |
+| Roadmap **B3** (a11y probe) | **done, negative**: AT-SPI is empty on this host; 0 text nodes in 4 ms. B4 needs a recut, see below |
 | Design doc | **written**, updated with no-skills numbers and the prompt fix |
 | Sequenced plan | **written** (`docs/goose-roadmap.md`) |
 | Goose skills patch | **built and measured** on a scratch branch of the fork |
@@ -171,16 +172,37 @@ python3 probe-acp.py override
 * A session opened in this repo gets `AGENTS.md` injected (~700 chars). Use an
   empty app-owned dir.
 
+## B3 result: a11y is not a text source here
+
+`spikes/goose-local/a11y-probe.py` (run with
+`PYTHONPATH=~/.cache/komorebi-a11y-pydeps`, where `dbus-fast` was installed with
+`pip install --target`; nothing was installed system-wide) connects to
+`/run/user/1000/at-spi/bus_1` and walks the whole tree. On COSMIC/Wayland
+(2026-11-20):
+
+* registry has two app roots: `xdg-desktop-portal-gtk`, `evolution-alarm-notify`;
+  each has 1 node, 0 children, 0 text;
+* the only visible window (`asmodehn.kdbx [Locked] - KeePassXC`, Xwayland) is
+  **not on the bus** — no Qt SPI bridge is installed;
+* whole walk: 4 ms, 0 text nodes.
+
+Consequence: B4's first question is no longer "how to format the tree" but
+"how do we capture the focused window on COSMIC, and can OCR read it?". Do not
+open sample apps on the operator's desktop; use the headless harness when
+sampling Electron/Firefox/GTK4/terminal classes. Electron, Firefox, GTK4 and
+native COSMIC apps are **untested**, not proven bad.
+
 ## Next moves
 
 Follow `docs/goose-roadmap.md`. T1 is done; the frontier in the recommended
 order is now:
 
-1. **B3** — accessibility probe; the biggest unknown, and it can reshape B4.
-2. **B1** — `agent-tools` MCP crate + `get_active_window` (note: the Linux path
-   does not exist yet; `desktop_active_window()` is Windows-only).
-3. **A1** — session decision logic, pure and unit-tested.
-4. **A2** — session actor + handshake, dark.
+1. **B1** — `agent-tools` MCP crate + `get_active_window`. On this desktop the
+   X11 path returns no active window (`_NET_ACTIVE_WINDOW` = 0x0); a COSMIC /
+   Wayland path has to be found. `desktop_active_window()` is Windows-only.
+2. **A1** — session decision logic, pure and unit-tested.
+3. **A2** — session actor + handshake, dark.
+4. **B4** — recut first: capture probe, then OCR, then the text map.
 5. **B2** — `open_app` and `emote` tools.
 
 Do not start with deletions. `R1` exists to stop that.

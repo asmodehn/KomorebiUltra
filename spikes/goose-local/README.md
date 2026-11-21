@@ -49,6 +49,7 @@ spikes/goose-local/
   matrix.py       12 tool-selection prompts through one ACP session, scored
   fake-mcp.py     4-tool stdio MCP stand-in for Komorebi's surface
   fake-acp.py     scripted ACP agent: no model, no Goose, cancel switch
+  a11y-probe.py   read-only AT-SPI tree dump (B3): roles, text, tokens, latency
   prompts/        the persona sent as system-prompt override
   results/        raw JSON / JSONL from each run
 ```
@@ -63,6 +64,10 @@ python3 bench.py      # raw API, H1–H4
 
 # protocol work without a model: one child, two turns, 0.4 s
 python3 probe-acp.py --agent fake-acp.py override
+
+# read-only a11y survey on this desktop (needs dbus-fast, see script header)
+python3 -m pip install --target ~/.cache/komorebi-a11y-pydeps dbus-fast
+PYTHONPATH=~/.cache/komorebi-a11y-pydeps python3 a11y-probe.py
 
 # the ACP path (what ships)
 export GOOSE_PROVIDER=openai GOOSE_MODEL=local \
