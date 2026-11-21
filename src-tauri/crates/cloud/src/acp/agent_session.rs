@@ -749,69 +749,162 @@ async fn spawn_creates_cwd_and_runs_one_child_from_shared_resolver() {
     assert_eq!(reply, "PATH copy reply");
     assert_ne!(reply, "HOME copy reply");
 }
-/// Given a config with a non-empty persona and non-null meta; when spawn
-/// completes; then the fixture JSONL shows one initialize with version 1 and
-/// no fs/terminal capabilities, one session/new with configured cwd, empty
-/// mcpServers and merged _meta, one persona override with the captured
-/// sessionId/mode "set"/persona text, and persona() exposes it. An empty
-/// persona sends no override. Retained: upstream handshake wire shape.
-#[tokio::test]
-async fn handshake_is_once_with_configured_meta_and_persona_override() {
-    let _guard = crate::acp::TEST_ENV_LOCK.lock().unwrap(); // cargo test is parallel
-    let _env = EnvGuard::capture();
-    let s = Scratch::new("handshake");
-    let wrapper = write_wrapper(&s, WrapperOpts::default());
-    let cmd = command_line(&s, &wrapper);
-    let persona = "Be terse. Never mention the tool block.";
-    let meta = json!({"probe": "A2", "nested": {"k": 1}});
+    /// Given a config with a non-empty persona and non-null meta; when spawn
+    /// completes; then the fixture JSONL shows one initialize with version 1 and
+    /// no fs/terminal capabilities, one session/new with configured cwd, empty
+    /// mcpServers and merged _meta, one persona override with the captured
+    /// sessionId/mode "set"/persona text, and persona() exposes it. An empty
+    /// persona sends no override. Retained: upstream handshake wire shape.
+    /// Added row: the measured Goose profile's eight env pairs reach the child
+    /// and its explicit extension list is the whole session/new _meta, once.
+    #[tokio::test]
+    async fn handshake_is_once_with_configured_meta_and_persona_override() {
+        let _guard = crate::acp::TEST_ENV_LOCK.lock().unwrap(); // cargo test is parallel
+        let _env = EnvGuard::capture();
+        let s = Scratch::new("handshake");
+        let wrapper = write_wrapper(&s, WrapperOpts::default());
+        let cmd = command_line(&s, &wrapper);
+        let persona = "Be terse. Never mention the tool block.";
+        let meta = json!({"probe": "A2", "nested": {"k": 1}});
 
-    let session = AgentSession::spawn(
-        &cmd,
-        config(&s, "ok", 2, persona, meta.clone()),
-    )
-    .await
-    .unwrap();
-    assert_eq!(session.persona(), persona);
+        let session = AgentSession::spawn(
+            &cmd,
+            config(&s, "ok", 2, persona, meta.clone()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(session.persona(), persona);
 
-    let m = wait_for(&s.log(), |m| {
-        select(m, "in", "_goose/unstable/session/system-prompt/set").len() == 1
-    })
-    .await;
+        let m = wait_for(&s.log(), |m| {
+            select(m, "in", "_goose/unstable/session/system-prompt/set").len() == 1
+        })
+        .await;
 
-    let init = select(&m, "in", "initialize");
-    assert_eq!(init.len(), 1);
-    assert_eq!(init[0]["params"]["protocolVersion"], 1);
-    assert_eq!(init[0]["params"]["clientCapabilities"]["fs"]["readTextFile"], false);
-    assert_eq!(init[0]["params"]["clientCapabilities"]["fs"]["writeTextFile"], false);
-    assert_eq!(init[0]["params"]["clientCapabilities"]["terminal"], false);
+        let init = select(&m, "in", "initialize");
+        assert_eq!(init.len(), 1);
+        assert_eq!(init[0]["params"]["protocolVersion"], 1);
+        assert_eq!(init[0]["params"]["clientCapabilities"]["fs"]["readTextFile"], false);
+        assert_eq!(init[0]["params"]["clientCapabilities"]["fs"]["writeTextFile"], false);
+        assert_eq!(init[0]["params"]["clientCapabilities"]["terminal"], false);
 
-    let new = select(&m, "in", "session/new");
-    assert_eq!(new.len(), 1);
-    assert_eq!(new[0]["params"]["cwd"], s.cwd().to_string_lossy().as_ref());
-    assert_eq!(new[0]["params"]["mcpServers"], json!([]));
-    assert_eq!(new[0]["params"]["_meta"], meta);
+        let new = select(&m, "in", "session/new");
+        assert_eq!(new.len(), 1);
+        assert_eq!(new[0]["params"]["cwd"], s.cwd().to_string_lossy().as_ref());
+        assert_eq!(new[0]["params"]["mcpServers"], json!([]));
+        assert_eq!(new[0]["params"]["_meta"], meta);
 
-    let sid = session_id_from_log(&m);
-    let override_req = select(&m, "in", "_goose/unstable/session/system-prompt/set");
-    assert_eq!(override_req.len(), 1);
-    assert_eq!(
-        override_req[0]["params"],
-        json!({"sessionId": sid, "mode": "set", "text": persona})
-    );
+        let sid = session_id_from_log(&m);
+        let override_req = select(&m, "in", "_goose/unstable/session/system-prompt/set");
+        assert_eq!(override_req.len(), 1);
+        assert_eq!(
+            override_req[0]["params"],
+            json!({"sessionId": sid, "mode": "set", "text": persona})
+        );
 
-    let s2 = Scratch::new("no-persona");
-    let wrapper2 = write_wrapper(&s2, WrapperOpts::default());
-    let cmd2 = command_line(&s2, &wrapper2);
-    let session2 = AgentSession::spawn(
-        &cmd2,
-        config(&s2, "ok", 2, "", json!({})),
-    )
-    .await
-    .unwrap();
-    assert_eq!(session2.persona(), "");
-    let m2 = wait_for(&s2.log(), |m| select(m, "in", "session/new").len() == 1).await;
-    assert!(select(&m2, "in", "_goose/unstable/session/system-prompt/set").is_empty());
-}
+        let s2 = Scratch::new("no-persona");
+        let wrapper2 = write_wrapper(&s2, WrapperOpts::default());
+        let cmd2 = command_line(&s2, &wrapper2);
+        let session2 = AgentSession::spawn(
+            &cmd2,
+            config(&s2, "ok", 2, "", json!({})),
+        )
+        .await
+        .unwrap();
+        assert_eq!(session2.persona(), "");
+        let m2 = wait_for(&s2.log(), |m| select(m, "in", "session/new").len() == 1).await;
+        assert!(select(&m2, "in", "_goose/unstable/session/system-prompt/set").is_empty());
+
+        // added row (A3): the measured child profile is accepted verbatim by
+        // the actor. The env file is written by the spawned wrapper; the JSONL
+        // is written by fake-acp.py. Both are produced by the child program.
+        {
+            let s3 = Scratch::new("measured-profile");
+            fs::copy(
+                fixture_dir().join("fake-acp.py"),
+                s3.root.join("fake_acp.py"),
+            )
+            .unwrap();
+            let env_file = s3.root.join("env.json");
+            let keys = [
+                "GOOSE_PROVIDER",
+                "GOOSE_MODEL",
+                "OPENAI_HOST",
+                "OPENAI_BASE_PATH",
+                "OPENAI_API_KEY",
+                "GOOSE_DISABLE_KEYRING",
+                "GOOSE_TEMPERATURE",
+                "GOOSE_DISABLE_SKILLS",
+            ];
+            let keys_json = serde_json::to_string(&keys).unwrap();
+            let py = format!(
+                "import os, sys, json\nsys.path.insert(0, {})\nos.environ[\"FAKE_ACP_LOG\"] = {}\nopen({}, \"w\").write(json.dumps({{k: os.environ.get(k) for k in {}}}))\nsys.argv = [sys.argv[0]] + sys.argv[2:]\nimport fake_acp\nfake_acp.main()\n",
+                py_str(&s3.root.display().to_string()),
+                py_str(&s3.log().display().to_string()),
+                py_str(&env_file.display().to_string()),
+                keys_json,
+            );
+            let wrapper3 = s3.root.join("measured.py");
+            fs::write(&wrapper3, py).unwrap();
+            let cmd3 = command_line(&s3, &wrapper3);
+
+            let mcp_command = "/usr/bin/python3".to_string();
+            let mcp_args = vec!["/srv/komorebi-agent-tools".to_string(), "--quiet".to_string()];
+            let meta3 = json!({
+                "enabledExtensions": [{
+                    "type": "mcp",
+                    "server": {
+                        "name": "komorebi",
+                        "command": mcp_command,
+                        "args": mcp_args,
+                        "env": [],
+                    }
+                }]
+            });
+            let mut env = BTreeMap::from([
+                ("GOOSE_PROVIDER".to_string(), "openai".to_string()),
+                ("GOOSE_MODEL".to_string(), "local".to_string()),
+                ("OPENAI_HOST".to_string(), "http://127.0.0.1:8080".to_string()),
+                ("OPENAI_BASE_PATH".to_string(), "v1/chat/completions".to_string()),
+                ("OPENAI_API_KEY".to_string(), "local".to_string()),
+                ("GOOSE_DISABLE_KEYRING".to_string(), "1".to_string()),
+                ("GOOSE_TEMPERATURE".to_string(), "0.3".to_string()),
+                ("GOOSE_DISABLE_SKILLS".to_string(), "1".to_string()),
+            ]);
+            env.insert("FAKE_ACP_REPLY".to_string(), "profile ok".to_string());
+            env.insert("FAKE_ACP_CHUNKS".to_string(), "2".to_string());
+            env.insert("FAKE_ACP_DELAY".to_string(), "0.05".to_string());
+            env.insert("FAKE_ACP_LOG".to_string(), s3.log().display().to_string());
+            let cfg = SessionConfig {
+                cwd: s3.cwd(),
+                env,
+                persona: "Be terse.".to_string(),
+                meta: meta3.clone(),
+            };
+
+            let _session3 = AgentSession::spawn(&cmd3, cfg).await.unwrap();
+            let got_env: BTreeMap<String, String> =
+                serde_json::from_str(&fs::read_to_string(&env_file).unwrap()).unwrap();
+            let want_env = BTreeMap::from([
+                ("GOOSE_PROVIDER".to_string(), "openai".to_string()),
+                ("GOOSE_MODEL".to_string(), "local".to_string()),
+                ("OPENAI_HOST".to_string(), "http://127.0.0.1:8080".to_string()),
+                ("OPENAI_BASE_PATH".to_string(), "v1/chat/completions".to_string()),
+                ("OPENAI_API_KEY".to_string(), "local".to_string()),
+                ("GOOSE_DISABLE_KEYRING".to_string(), "1".to_string()),
+                ("GOOSE_TEMPERATURE".to_string(), "0.3".to_string()),
+                ("GOOSE_DISABLE_SKILLS".to_string(), "1".to_string()),
+            ]);
+            assert_eq!(got_env, want_env);
+
+            let m3 = wait_for(&s3.log(), |m| {
+                select(m, "in", "session/new").len() == 1
+                    && select(m, "in", "_goose/unstable/session/system-prompt/set").len() == 1
+            })
+            .await;
+            assert_eq!(select(&m3, "in", "session/new")[0]["params"]["_meta"], meta3);
+        }
+    }
+
 /// Given one spawned session; when two turns are drained; then each stream
 /// yields the fixture's chunk texts in emitted order and one Done, and the
 /// JSONL has one initialize/session/new/override and two prompts on the same

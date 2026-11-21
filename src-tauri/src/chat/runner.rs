@@ -410,6 +410,13 @@ async fn run_agent(
 mod tests {
     use super::*;
 
+    /// Given each router verdict under a configured agent and with no agent,
+    /// and given the outbound labels of those verdicts; when `decide_turn` and
+    /// `route_label` are called; then skills answer without a model under both
+    /// engines, local/cloud belong to the agent when one is configured, and
+    /// without one they stay Komorebi engine routes. Retained no-agent clause:
+    /// the emitted route labels for Local, Cloud and Skill remain "local",
+    /// "cloud" and "skill" — no code path relabels a no-agent turn as "acp".
     #[test]
     fn the_agent_only_takes_turns_no_skill_answers() {
         let agent = || Some("opencode acp".to_string());
@@ -435,5 +442,9 @@ mod tests {
             decide_turn(Route::Cloud, None),
             Turn::Komorebi(Route::Cloud)
         );
+        // added rows (A3): retained no-agent route labels are provider labels.
+        assert_eq!(route_label(Route::Local), "local");
+        assert_eq!(route_label(Route::Cloud), "cloud");
+        assert_eq!(route_label(Route::Skill), "skill");
     }
 }

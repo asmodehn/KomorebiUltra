@@ -20,6 +20,7 @@
 //! that directory, which is how a model can be pinned without a code change.
 
 pub mod session;
+pub use session::{delta, outbound, render, split, HistoryDelta, Plan, Session, Split};
 
 pub mod agent_session;
 

@@ -374,7 +374,9 @@ mod tests {
     /// turns (possibly empty) and always carries the current volatile
     /// context; `commit` records the user-only history as the new `sent`;
     /// `persona()`/`sent()` expose recorded values. Retained: no process I/O,
-    /// no wiring — decisions only.
+    /// no wiring — decisions only. Added rows: planning never commits and
+    /// never caches context, so a turn that fails before acceptance leaves
+    /// the recorded prefix unchanged and the next plan asks again.
     #[test]
     fn session_plan_continue_and_commit() {
         let m1 = vec![ChatMessage::system("persona"), ChatMessage::system("context"), ChatMessage::user("hi")];
@@ -436,6 +438,43 @@ mod tests {
             }
             _ => panic!("expected Continue"),
         }
+
+        // added row (A3): a plan is not a commit. Same prefix, two different
+        // volatile contexts, one unsent user turn; no delivery is recorded
+        // until commit is called explicitly.
+        let mut pending = Session::new("persona");
+        pending.commit(&m1); // sent = ["hi"]
+        let before_a = vec![
+            ChatMessage::system("persona"),
+            ChatMessage::system("context A"),
+            ChatMessage::user("hi"),
+            ChatMessage::user("again"),
+        ];
+        let before_b = vec![
+            ChatMessage::system("persona"),
+            ChatMessage::system("context B"),
+            ChatMessage::user("hi"),
+            ChatMessage::user("again"),
+        ];
+        match pending.plan(&before_a) {
+            Plan::Continue { new, context } => {
+                assert_eq!(new, vec![ChatMessage::user("again")]);
+                assert_eq!(context.len(), 1);
+                assert_eq!(context[0].content, "context A");
+            }
+            _ => panic!("expected Continue on first pre-commit plan"),
+        }
+        match pending.plan(&before_b) {
+            Plan::Continue { new, context } => {
+                assert_eq!(new, vec![ChatMessage::user("again")]);
+                assert_eq!(context.len(), 1);
+                assert_eq!(context[0].content, "context B");
+            }
+            _ => panic!("expected Continue on second pre-commit plan"),
+        }
+        assert_eq!(pending.sent(), &[ChatMessage::user("hi")]);
+        pending.commit(&before_b);
+        assert_eq!(pending.sent(), &[ChatMessage::user("hi"), ChatMessage::user("again")]);
     }
 
     /// Given a recorded persona/sent prefix and a new transcript — When

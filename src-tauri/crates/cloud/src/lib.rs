@@ -12,7 +12,8 @@ use serde::{Deserialize, Serialize};
 use std::pin::Pin;
 
 mod acp;
-pub use acp::AcpClient;
+pub use acp::agent_session::{AgentSession, SessionConfig};
+pub use acp::{AcpClient, HistoryDelta, Plan, Session, Split, delta, outbound, render, split};
 
 pub const DEFAULT_MODEL: &str = "anthropic/claude-3.5-sonnet";
 const OPENROUTER_URL: &str = "https://openrouter.ai/api/v1/chat/completions";
@@ -763,5 +764,44 @@ mod tests {
         );
         assert_eq!(parse_classifier_reply("maybe"), None);
         assert_eq!(parse_classifier_reply(""), None);
+    }
+    /// Given the A1 pure-decision items and the A2 actor type are re-exported
+    /// from the cloud crate root alongside the existing `AcpClient`; when a
+    /// caller names and uses each re-export through `crate::` and also calls
+    /// the retained `AcpClient` API; then `split`, `outbound`, `render`,
+    /// `Session`, `Plan`, `SessionConfig` and `AgentSession` all resolve at the
+    /// root, and `AcpClient` still reports its exact command-parse error.
+    /// Retained: upstream ACP client, its resolver and its error strings stay.
+    /// The A1 decision semantics are pinned in `acp/session.rs`, not here.
+    #[test]
+    fn root_reexports_are_additive_and_behave_as_the_a1_a2_contracts() {
+        use komorebi_router::ChatMessage;
+
+        let messages = [ChatMessage::system("persona"), ChatMessage::user("hi")];
+        let v = crate::split(&messages);
+        let _: &str = v.persona;
+        let _: &[ChatMessage] = v.context;
+        let _: &[ChatMessage] = v.history;
+        let _: Vec<ChatMessage> = crate::outbound(v.history);
+        let _: String = crate::render("hi", v.context);
+
+        let mut s = crate::Session::new("persona");
+        let plan = s.plan(&messages);
+        assert!(matches!(
+            plan,
+            crate::Plan::Continue { .. } | crate::Plan::Restart { .. }
+        ));
+        s.commit(&messages);
+
+        assert!(crate::SessionConfig::default().env.is_empty());
+        // The actor type must be nameable from the root without spawning it.
+        let _: Option<crate::AgentSession> = None;
+
+        // Retained: the old root item keeps its behaviour verbatim.
+        let err = match crate::AcpClient::from_command("   ") {
+            Ok(_) => panic!("empty command must fail"),
+            Err(e) => e,
+        };
+        assert_eq!(err.to_string(), "acp agent: agent command is empty");
     }
 }
