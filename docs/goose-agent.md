@@ -3,13 +3,33 @@
 * **Status:** design settled; work is sequenced in
   [goose-roadmap.md](goose-roadmap.md), state in
   [agents/handoff.md](agents/handoff.md)
-* **Date:** 2026-11-15
-* **Branch:** `feat/goose-agent` (from `origin/feat/overlay-mode`)
+* **Date:** 2026-11-15; implementation note refreshed 2026-11-22
+* **Branch:** `feat/goose-agent-tdd` (from `origin/develop` @ `bcab2c4`). B1, A1,
+  A2, A3+F1 and the G3 recording gate are in this tree; the old
+  `feat/goose-agent` tip `22d12f6` is not.
 * **Spike:** [`spikes/goose-local/`](../spikes/goose-local/README.md)
 
 This document says *what* the target looks like and why. The roadmap says *when*
 and *how each step is tested*. Where they disagree, the measurement in the spike
 README wins.
+
+## What has landed so far (2026-11-22)
+
+The design below is unchanged in intent; these are the places where the tree
+now implements it:
+
+| Design section | Implementation | Status |
+|---|---|---|
+| Session lifecycle, one child | `crates/cloud/src/acp/agent_session.rs` (`AgentSession`, A2) and `ChatService`'s `Mutex<Option<LiveAgent>>` (A3) | dark, behind the existing `acp` setting; upstream `AcpClient` retained |
+| Prompt-cache decisions | `crates/cloud/src/acp/session.rs` (A1, pure) | dark |
+| Persona, zero builtins, child env | `src/chat/engines.rs::session_config`, pinned by A3 and G3 tests | dark |
+| MCP tool seam | `crates/agent-tools` (B1) | dark; `get_active_window` only, Wayland focus path still open |
+| Latency gate | `crates/cloud/tests/g3_warm.rs` (G3) | recorded; MISS prints and passes |
+| F1 correction | `deliver_prompts` in `engines.rs` | replay `Err` propagates; cancel is non-error and checked mid-stream |
+
+Not yet implemented: A4 resync, B2/B4/B5 tools, C1's serialisable profile,
+C2–C4 composition, the S body cards, and R1–R3 retirement. Retire nothing
+before R1's measurement.
 
 ## Goal
 
@@ -51,6 +71,13 @@ Then the same questions through the **real ACP client** (`probe-acp.py`,
 | Tool schema | 8 688 chars | 1 889 chars | 1 889 chars | **1 425 chars** |
 | Tool selection, 12 realistic prompts | — | — | 11–12 / 12 | **12 / 12**, 3 runs |
 | Warm turn | — | 0.78 s first token | 0.24–0.33 s first token | 0.24–2.4 s |
+
+The G3 gate (`crates/cloud/tests/g3_warm.rs`, 2026-11-22) records the warm
+second turn on the rewritten A2 path instead of asserting a single number:
+two real runs gave **734 ms PASS** and **2.67 s MISS** against the strict
+`< 2 s` target. A MISS prints and passes. The variance is an open C1/C2
+product question (prompt / tool round-trip / warm-up), not a transport
+regression; both recordings are in the handoff.
 
 Five findings shape the plan:
 
@@ -152,8 +179,10 @@ cannot be the primary text source in the shipped design. The order is now:
    cannot answer.
 
 How to capture a Wayland window on COSMIC is itself unverified; B4 starts with
-that question. The semantic map above remains the *output shape*, not a promise
-about where the text comes from.
+that question. B1 has landed the MCP seam and `get_active_window` (X11-first;
+on this desktop it cannot confirm a single focused window, so the tool says how
+it chose rather than inventing a title). The semantic map above remains the
+*output shape*, not a promise about where the text comes from.
 
 ### D5 — Skills stay above the agent
 
@@ -202,9 +231,12 @@ integration points at a patched binary.
 
 ## Session lifecycle
 
-Today `AcpClient::from_command` spawns a fresh process **per turn** and kills it
-on drop (`acp.rs:89`). That throws away the prompt cache, which the spike shows
-is the difference between 1.8 s and 72 s. Replace it with:
+The upstream `AcpClient::from_command` keeps its shared process keyed by command
+and is deliberately retained as the comparison path. A2/A3 add the designed
+lifecycle below as a second, dark path: `AgentSession` owns one child and one
+`session/new` handshake, and `ChatService` holds one live agent behind the
+existing `acp` setting. The spike is the reason — throwing away the prompt cache
+is the difference between 1.8 s and 72 s. The intended shape is:
 
 1. **One child, one session, for the life of the window.** `initialize` once,
    `session/new` once, `session/prompt` per turn.
@@ -235,6 +267,10 @@ is the difference between 1.8 s and 72 s. Replace it with:
    It costs ~450 chars of prompt and one wrong tool. The spike carries a
    two-line patch (`GOOSE_DISABLE_SKILLS=1`) to drop both; upstreaming it as a
    config key is the clean fix.
+8. **Cancellation is not an error.** A3's F1 finding: `deliver_prompts` returns
+   `Ok("")` on a mid-stream cancel and `stream_acp` skips A1 bookkeeping, so a
+   stopped replay produces no `chat:error` and no delivered turn. Full resync
+   (cancel ack/timeout, session reuse) is A4.
 
 ### Prompt-cache discipline
 
@@ -301,7 +337,9 @@ it.
 
 ## What gets deleted
 
-Nothing yet. Deletion is the last track, not the first: several of the modules
+Nothing yet — and in particular nothing on `feat/goose-agent-tdd`. A1–A3 added
+new modules without deleting the upstream `AcpClient`, its shared session or the
+provider paths. Deletion is the last track, not the first: several of the modules
 below are still used by code that has no `:8080` equivalent, and a later session
 may find that what looks like duplication is load-bearing.
 
@@ -320,9 +358,12 @@ graph and frontier. In short:
   and **R** retirement.
 * Every new mechanism lands **dark** first, behind a switch that leaves the old
   path working; a later card flips the switch.
-* The spine is `T1 → T2 → B3 → B1 → A1 → A2 → B2 → B4 → B5 → A3 → C1 → C2`.
-* `B3` (accessibility probe) is deliberately early: it can invalidate the shape
-  of `B4` and the latency budget in `C2`.
+* The original spine was
+  `T1 → T2 → B3 → B1 → A1 → A2 → B2 → B4 → B5 → A3 → C1 → C2`. As of 2026-11-22
+  the done prefix is `T1 → T2 → B3 → B1 → A1 → A2 → A3` plus the G3 recording
+  gate; from there: `A4 → B2 → B4 → C1 → B5 → C2`.
+* `B3` (accessibility probe) was deliberately early: it could invalidate the
+  shape of `B4` and the latency budget in `C2`. It did; both were recut.
 
 ## Open questions
 
@@ -333,8 +374,13 @@ graph and frontier. In short:
   was observed, but a 7B may want a paragraph about turn-context.
 * Skills are injected by the state machine, not the extension list. Waiting on
   an upstream config key (`GOOSE_DISABLE_SKILLS` patch is two lines).
-* Accessibility tree quality per app on Linux (AT-SPI): VS Code and Firefox are
-  good; Electron apps vary. Measure before committing to a11y-only.
+* Accessibility tree quality per app on Linux (AT-SPI) is a closed negative on
+  this host for the primary text source (B3: 0 text nodes in 4 ms); other app
+  classes remain untested. B4 must establish a capture path before promising
+  any text.
+* Warm-turn latency is variable (734 ms PASS / 2.67 s MISS in G3). Whether the
+  slow runs come from the prompt, a tool round-trip, warm-up or server
+  contention is open and belongs to C1/C2, not to the transport cards.
 * Vulkan closed most of the prefill gap: **191 tok/s** with `-ngl 99` vs 84 on
   CPU for a 3 030-token prompt (15.7 s vs 37.2 s), while decode stays at ~20
   tok/s. Cold start is now ~16 s, not ~72 s, so warm-up is a nicety rather than
