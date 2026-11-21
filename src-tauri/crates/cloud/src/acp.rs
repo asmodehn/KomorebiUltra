@@ -21,6 +21,12 @@
 
 pub mod session;
 
+pub mod agent_session;
+
+/// Serialises tests that mutate process-wide environment variables.
+#[cfg(test)]
+pub(crate) static TEST_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 use crate::{CloudError, StreamEvent, TokenStream};
 use komorebi_router::{ChatMessage, Role};
 use serde_json::{json, Value};
@@ -36,8 +42,8 @@ const PROTOCOL_VERSION: u64 = 1;
 const ID_INITIALIZE: u64 = 1;
 const ID_SESSION_NEW: u64 = 2;
 
-type Stdin = ChildStdin;
-type StdoutLines = Lines<BufReader<ChildStdout>>;
+pub(crate) type Stdin = ChildStdin;
+pub(crate) type StdoutLines = Lines<BufReader<ChildStdout>>;
 type Sink = mpsc::UnboundedSender<Result<StreamEvent, CloudError>>;
 
 /// Directory every session is opened in. `cwd` decides which project
@@ -45,7 +51,7 @@ type Sink = mpsc::UnboundedSender<Result<StreamEvent, CloudError>>;
 /// agents, skills, MCP servers) and where anything it writes lands, so it is
 /// a dedicated directory rather than the shared temp dir.
 /// `KOMOREBI_AGENT_WORKSPACE` overrides it for experiments.
-fn workspace() -> PathBuf {
+pub(crate) fn workspace() -> PathBuf {
     if let Some(dir) = std::env::var_os("KOMOREBI_AGENT_WORKSPACE").filter(|v| !v.is_empty()) {
         return PathBuf::from(dir);
     }
@@ -111,29 +117,10 @@ impl AcpClient {
     /// program name is looked up on `PATH`, then in `~/.local/bin`, which a
     /// desktop session's `PATH` often lacks.
     pub fn from_command(command: &str) -> Result<Self, CloudError> {
-        let mut words = command.split_whitespace().map(str::to_string);
-        let name = words
-            .next()
-            .ok_or_else(|| CloudError::Acp("agent command is empty".into()))?;
-        let program = if name.contains('/') {
-            PathBuf::from(&name)
-        } else {
-            let on_path = std::env::var_os("PATH")
-                .map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
-                .unwrap_or_default();
-            let home_bin = std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/bin"));
-            on_path
-                .into_iter()
-                .chain(home_bin)
-                .map(|dir| dir.join(&name))
-                .find(|p| p.is_file())
-                .ok_or_else(|| {
-                    CloudError::Acp(format!("`{name}` not found on PATH or in ~/.local/bin"))
-                })?
-        };
+        let (program, args) = resolve_command(command)?;
         Ok(Self {
             program,
-            args: words.collect(),
+            args,
             cwd: workspace(),
         })
     }
@@ -194,6 +181,34 @@ impl AcpClient {
             }
         }))
     }
+}
+
+/// Parse a whitespace-separated command line (no quoting). A bare program
+/// name is looked up on `PATH`, then in `~/.local/bin`, which a desktop
+/// session's `PATH` often lacks. Shared by the retained client and the new
+/// session actor so their lookup rules cannot drift.
+pub(crate) fn resolve_command(command: &str) -> Result<(PathBuf, Vec<String>), CloudError> {
+    let mut words = command.split_whitespace().map(str::to_string);
+    let name = words
+        .next()
+        .ok_or_else(|| CloudError::Acp("agent command is empty".into()))?;
+    let program = if name.contains('/') {
+        PathBuf::from(&name)
+    } else {
+        let on_path = std::env::var_os("PATH")
+            .map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
+            .unwrap_or_default();
+        let home_bin = std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/bin"));
+        on_path
+            .into_iter()
+            .chain(home_bin)
+            .map(|dir| dir.join(&name))
+            .find(|p| p.is_file())
+            .ok_or_else(|| {
+                CloudError::Acp(format!("`{name}` not found on PATH or in ~/.local/bin"))
+            })?
+    };
+    Ok((program, words.collect()))
 }
 
 /// Spawn the agent, do the ACP handshake once, then hand the process to the
@@ -457,7 +472,7 @@ fn fail_pending(pending: &mut Option<(u64, String, Sink)>, message: &str) {
     }
 }
 
-async fn write_msg(stdin: &mut Stdin, msg: &Value) -> Result<(), CloudError> {
+pub(crate) async fn write_msg(stdin: &mut Stdin, msg: &Value) -> Result<(), CloudError> {
     let line = format!("{msg}\n");
     stdin
         .write_all(line.as_bytes())
@@ -465,7 +480,7 @@ async fn write_msg(stdin: &mut Stdin, msg: &Value) -> Result<(), CloudError> {
         .map_err(|e| CloudError::Acp(format!("writing to agent: {e}")))
 }
 
-async fn next_line(lines: &mut StdoutLines) -> Result<String, CloudError> {
+pub(crate) async fn next_line(lines: &mut StdoutLines) -> Result<String, CloudError> {
     lines
         .next_line()
         .await
@@ -473,12 +488,12 @@ async fn next_line(lines: &mut StdoutLines) -> Result<String, CloudError> {
         .ok_or_else(|| CloudError::Acp("agent exited before replying".into()))
 }
 
-fn parse(line: String) -> Option<Value> {
+pub(crate) fn parse(line: String) -> Option<Value> {
     serde_json::from_str(&line).ok()
 }
 
 /// Agent-to-client requests get an answer; notifications do not.
-fn agent_request(msg: &Value) -> Option<Value> {
+pub(crate) fn agent_request(msg: &Value) -> Option<Value> {
     let method = msg.get("method")?.as_str()?;
     let id = msg.get("id")?;
     Some(answer(id, method, msg.get("params")))
@@ -578,14 +593,14 @@ impl Turn {
     }
 }
 
-fn request(id: u64, method: &str, params: Value) -> Value {
+pub(crate) fn request(id: u64, method: &str, params: Value) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params })
 }
 
 /// Reject every permission request (by the option's kind, since option
 /// ids are agent-specific); refuse every other method, as Komorebi
 /// advertises no client capability.
-fn answer(id: &Value, method: &str, params: Option<&Value>) -> Value {
+pub(crate) fn answer(id: &Value, method: &str, params: Option<&Value>) -> Value {
     if method == "session/request_permission" {
         let reject = params
             .and_then(|p| p["options"].as_array())
@@ -671,6 +686,9 @@ fn flatten(messages: &[ChatMessage]) -> (String, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     fn parse(s: &str) -> Value {
         serde_json::from_str(s).unwrap()
@@ -683,10 +701,20 @@ mod tests {
         }
     }
 
+    /// Given a fresh handshake state and a Claude-capable initialize result; when
+    /// start/on_message are driven; then version 1 and false fs/terminal flags are
+    /// sent, the sessionId is remembered, and Claude detection adds systemPrompt,
+    /// settingSources [], tools [] and persistSession false to session/new.
+    /// Retained: upstream handshake and disabled-tools wire shape.
     #[test]
     fn walks_handshake_and_remembers_the_session() {
         let mut t = Turn::new(String::new(), String::new());
-        assert_eq!(t.start()["method"], "initialize");
+        let start = t.start();
+        assert_eq!(start["method"], "initialize");
+        assert_eq!(start["params"]["protocolVersion"], 1);
+        assert_eq!(start["params"]["clientCapabilities"]["fs"]["readTextFile"], false);
+        assert_eq!(start["params"]["clientCapabilities"]["fs"]["writeTextFile"], false);
+        assert_eq!(start["params"]["clientCapabilities"]["terminal"], false);
         let s = t.on_message(&parse(
             r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}"#,
         ));
@@ -695,6 +723,22 @@ mod tests {
             r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1"}}"#,
         )).is_empty());
         assert_eq!(t.session_id.as_deref(), Some("s1"));
+
+        // added row: Claude detection from agentCapabilities._meta.claudeCode
+        let mut claude = Turn::new("komorebi system".into(), String::new());
+        assert_eq!(claude.start()["method"], "initialize");
+        let steps = claude.on_message(&parse(
+            r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"_meta":{"claudeCode":{}}}}}"#,
+        ));
+        assert_eq!(method_of(&steps[0]), "session/new");
+        let params = match &steps[0] {
+            Step::Send(v) => &v["params"],
+            other => panic!("expected a request, got {other:?}"),
+        };
+        assert_eq!(params["_meta"]["systemPrompt"], "komorebi system");
+        assert_eq!(params["_meta"]["claudeCode"]["options"]["settingSources"], json!([]));
+        assert_eq!(params["_meta"]["claudeCode"]["options"]["tools"], json!([]));
+        assert_eq!(params["_meta"]["claudeCode"]["options"]["persistSession"], false);
     }
 
     #[test]
@@ -707,6 +751,8 @@ mod tests {
         );
     }
 
+    /// Given permission options in either order; when answered; then reject_once
+    /// is selected by kind or the outcome is cancelled. Retained: upstream answer().
     #[test]
     fn rejects_permission_by_kind() {
         let req = r#"{"jsonrpc":"2.0","id":7,"method":"session/request_permission","params":{"options":[{"optionId":"allow-once","kind":"allow_once"},{"optionId":"reject","kind":"reject_once"}]}}"#;
@@ -719,13 +765,22 @@ mod tests {
         let no_reject = r#"{"jsonrpc":"2.0","id":8,"method":"session/request_permission","params":{"options":[]}}"#;
         let reply = agent_request(&parse(no_reject)).unwrap();
         assert_eq!(reply["result"]["outcome"], json!({"outcome":"cancelled"}));
+
+        // added row: reject_once first, different id text (kind, not position)
+        let reordered = r#"{"jsonrpc":"2.0","id":10,"method":"session/request_permission","params":{"options":[{"optionId":"nope","kind":"reject_once"},{"optionId":"ok","kind":"allow_once"}]}}"#;
+        let reply = agent_request(&parse(reordered)).unwrap();
+        assert_eq!(reply["result"]["outcome"], json!({"outcome":"selected","optionId":"nope"}));
     }
 
+    /// Given an unknown agent request and a notification; when answered; then
+    /// code -32601 names the method and notifications are ignored. Retained:
+    /// upstream answer().
     #[test]
     fn refuses_unknown_agent_requests() {
         let req = r#"{"jsonrpc":"2.0","id":9,"method":"fs/read_text_file","params":{}}"#;
         let reply = agent_request(&parse(req)).unwrap();
         assert_eq!(reply["error"]["code"], -32601);
+        assert!(reply["error"]["message"].as_str().unwrap().contains("fs/read_text_file"));
         assert!(agent_request(&parse(r#"{"jsonrpc":"2.0","method":"session/update"}"#)).is_none());
     }
 
@@ -752,17 +807,103 @@ mod tests {
         assert_eq!(turn_text(&messages, false), "fresh context\n\nagain");
     }
 
+    /// Given absolute-with-tabs, empty, missing-name, bare-name and same-name-on-
+    /// PATH-and-~/.local/bin command lines; when from_command parses them; then
+    /// splitting, exact empty/missing errors, PATH fallback and PATH precedence
+    /// are preserved. Retained: upstream resolver contract shared with spawn.
     #[test]
     fn command_line_is_split() {
         let c = AcpClient::from_command("/opt/agent --flag value").unwrap();
         assert_eq!(c.program, PathBuf::from("/opt/agent"));
         assert_eq!(c.args, vec!["--flag", "value"]);
-        assert!(AcpClient::from_command("   ").is_err());
-    }
 
+        // added row: repeated whitespace and tabs
+        let c = AcpClient::from_command("  /opt/agent\t--flag   value  ").unwrap();
+        assert_eq!(c.program, PathBuf::from("/opt/agent"));
+        assert_eq!(c.args, vec!["--flag", "value"]);
+
+        // added row: exact empty-command error (was only is_err)
+        let err = match AcpClient::from_command("   ") {
+            Ok(_) => panic!("empty command must fail"),
+            Err(e) => e,
+        };
+        assert_eq!(err.to_string(), "acp agent: agent command is empty");
+
+        // added row: exact missing-name error text
+        let err = match AcpClient::from_command("a2-no-such-agent-a2") {
+            Ok(_) => panic!("missing command must fail"),
+            Err(e) => e,
+        };
+        assert_eq!(
+            err.to_string(),
+            "acp agent: `a2-no-such-agent-a2` not found on PATH or in ~/.local/bin"
+        );
+
+        // added row: ~/.local/bin fallback after PATH (fully self-contained)
+        let _guard = crate::acp::TEST_ENV_LOCK.lock().unwrap();
+        let saved_path = std::env::var_os("PATH");
+        let saved_home = std::env::var_os("HOME");
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let tmp = std::env::temp_dir().join(format!(
+            "komorebi-a2-from-command-{}-{nanos}",
+            std::process::id()
+        ));
+        let home = tmp.join("home");
+        let empty_path = tmp.join("empty-path");
+        let bin = home.join(".local/bin");
+        fs::create_dir_all(&bin).unwrap();
+        fs::create_dir_all(&empty_path).unwrap();
+        let script = bin.join("a2-home-agent");
+        fs::write(&script, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+
+        std::env::set_var("PATH", &empty_path);
+        std::env::set_var("HOME", &home);
+        let parsed = AcpClient::from_command("a2-home-agent --flag");
+
+        // added row: PATH wins when the same name also exists in ~/.local/bin
+        let order_path = tmp.join("order-path");
+        let order_home = tmp.join("order-home");
+        let order_bin = order_home.join(".local/bin");
+        fs::create_dir_all(&order_path).unwrap();
+        fs::create_dir_all(&order_bin).unwrap();
+        let path_copy = order_path.join("a2-order-agent");
+        let home_copy = order_bin.join("a2-order-agent");
+        fs::write(&path_copy, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::write(&home_copy, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&path_copy, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(&home_copy, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_ne!(path_copy, home_copy);
+
+        std::env::set_var("PATH", &order_path);
+        std::env::set_var("HOME", &order_home);
+        let order = AcpClient::from_command("a2-order-agent").unwrap();
+        assert_eq!(order.program, path_copy);
+        assert_ne!(order.program, home_copy);
+
+        match saved_path {
+            Some(v) => std::env::set_var("PATH", v),
+            None => std::env::remove_var("PATH"),
+        }
+        match saved_home {
+            Some(v) => std::env::set_var("HOME", v),
+            None => std::env::remove_var("HOME"),
+        }
+
+        let c = parsed.unwrap();
+        assert_eq!(c.program, script);
+        assert_eq!(c.args, vec!["--flag"]);
+        let _ = fs::remove_dir_all(&tmp);
+    }
+    /// Given a non-Claude handshake with an explicit dir; when session_new is built;
+    /// then cwd is that dir, mcpServers is empty and no _meta is attached. Retained:
+    /// upstream session/new wire shape.
     #[test]
     fn session_is_opened_in_the_given_workspace() {
         let t = Turn::new(String::new(), String::new()).in_dir(PathBuf::from("/work/agent"));
-        assert_eq!(t.session_new()["cwd"], "/work/agent");
+        let params = t.session_new();
+        assert_eq!(params["cwd"], "/work/agent");
+        assert_eq!(params["mcpServers"], json!([]));
+        assert!(params.get("_meta").is_none());
     }
 }
