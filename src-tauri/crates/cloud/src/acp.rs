@@ -19,6 +19,8 @@
 //! overrides it for experiments. OpenCode reads an `opencode.json` placed in
 //! that directory, which is how a model can be pinned without a code change.
 
+pub mod session;
+
 use crate::{CloudError, StreamEvent, TokenStream};
 use komorebi_router::{ChatMessage, Role};
 use serde_json::{json, Value};
