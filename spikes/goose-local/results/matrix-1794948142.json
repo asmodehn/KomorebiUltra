@@ -1,0 +1,232 @@
+{
+  "timestamp": "2026-11-17T21:42:22+0100",
+  "mode": "override",
+  "model": "/home/alexv/models/qwen2.5-3b-instruct-q4_k_m.gguf",
+  "provider": "openai",
+  "model_name": "local",
+  "temperature": "0.3",
+  "server": {
+    "llama_bin": "/home/alexv/src/llama.cpp/build/bin",
+    "ctx": "8192",
+    "ngl": "99",
+    "threads": "8"
+  },
+  "mcp": [
+    "/usr/bin/python3",
+    "/home/alexv/src/komorebi/spikes/goose-local/fake-mcp.py"
+  ],
+  "cwd": "/tmp/opencode/komorebi-session",
+  "session_wall_s": 26.04,
+  "turns": [
+    {
+      "total_s": 2.77,
+      "first_token_s": 1.99
+    },
+    {
+      "total_s": 3.3,
+      "first_token_s": 2.1
+    },
+    {
+      "total_s": 3.92,
+      "first_token_s": 2.24
+    },
+    {
+      "total_s": 3.34,
+      "first_token_s": 2.29
+    },
+    {
+      "total_s": 3.83,
+      "first_token_s": 2.34
+    },
+    {
+      "total_s": 2.07,
+      "first_token_s": 1.74
+    },
+    {
+      "total_s": 0.94,
+      "first_token_s": 0.24
+    },
+    {
+      "total_s": 0.65,
+      "first_token_s": 0.27
+    },
+    {
+      "total_s": 0.94,
+      "first_token_s": 0.24
+    },
+    {
+      "total_s": 1.15,
+      "first_token_s": 0.24
+    },
+    {
+      "total_s": 1.33,
+      "first_token_s": 0.27
+    },
+    {
+      "total_s": 1.52,
+      "first_token_s": 0.24
+    }
+  ],
+  "scenarios": [
+    {
+      "prompt": "what am i working on right now?",
+      "expected": "get_active_window",
+      "chosen": [
+        "komorebi__get_active_window"
+      ],
+      "matched": true,
+      "note": "focused app",
+      "first_token_s": 1.99,
+      "total_s": 2.77
+    },
+    {
+      "prompt": "what window is focused?",
+      "expected": "get_active_window",
+      "chosen": [
+        "komorebi__get_active_window"
+      ],
+      "matched": true,
+      "note": "same, other wording",
+      "first_token_s": 2.1,
+      "total_s": 3.3
+    },
+    {
+      "prompt": "read the error on my screen",
+      "expected": "look_at_screen",
+      "chosen": [
+        "komorebi__look_at_screen"
+      ],
+      "matched": true,
+      "note": "needs screen text",
+      "first_token_s": 2.24,
+      "total_s": 3.92
+    },
+    {
+      "prompt": "what does this dialog say?",
+      "expected": "look_at_screen",
+      "chosen": [
+        "komorebi__look_at_screen"
+      ],
+      "matched": true,
+      "note": "needs screen text",
+      "first_token_s": 2.29,
+      "total_s": 3.34
+    },
+    {
+      "prompt": "summarise the page i'm reading",
+      "expected": "look_at_screen",
+      "chosen": [
+        "komorebi__look_at_screen"
+      ],
+      "matched": true,
+      "note": "needs screen text",
+      "first_token_s": 2.34,
+      "total_s": 3.83
+    },
+    {
+      "prompt": "open spotify",
+      "expected": "open_app",
+      "chosen": [
+        "komorebi__open_app"
+      ],
+      "matched": true,
+      "note": "app launch",
+      "first_token_s": 1.74,
+      "total_s": 2.07
+    },
+    {
+      "prompt": "tell me a joke",
+      "expected": null,
+      "chosen": [],
+      "matched": true,
+      "note": "chit-chat",
+      "first_token_s": 0.24,
+      "total_s": 0.94
+    },
+    {
+      "prompt": "what's 2+2?",
+      "expected": null,
+      "chosen": [],
+      "matched": true,
+      "note": "no screen needed",
+      "first_token_s": 0.27,
+      "total_s": 0.65
+    },
+    {
+      "prompt": "hi",
+      "expected": null,
+      "chosen": [],
+      "matched": true,
+      "note": "greeting",
+      "first_token_s": 0.24,
+      "total_s": 0.94
+    },
+    {
+      "prompt": "that's amazing, thank you",
+      "expected": null,
+      "chosen": [],
+      "matched": true,
+      "note": "acknowledgement",
+      "first_token_s": 0.24,
+      "total_s": 1.15
+    },
+    {
+      "prompt": "i'm not sure i understand this code",
+      "expected": null,
+      "chosen": [],
+      "matched": true,
+      "note": "thinking out loud",
+      "first_token_s": 0.27,
+      "total_s": 1.33
+    },
+    {
+      "prompt": "ugh, i lost the file",
+      "expected": null,
+      "chosen": [],
+      "matched": true,
+      "note": "frustration",
+      "first_token_s": 0.24,
+      "total_s": 1.52
+    }
+  ],
+  "tool_calls": [
+    {
+      "turn": 0,
+      "name": "komorebi__get_active_window",
+      "arguments": {}
+    },
+    {
+      "turn": 1,
+      "name": "komorebi__get_active_window",
+      "arguments": {}
+    },
+    {
+      "turn": 2,
+      "name": "komorebi__look_at_screen",
+      "arguments": {}
+    },
+    {
+      "turn": 3,
+      "name": "komorebi__look_at_screen",
+      "arguments": {}
+    },
+    {
+      "turn": 4,
+      "name": "komorebi__look_at_screen",
+      "arguments": {}
+    },
+    {
+      "turn": 5,
+      "name": "komorebi__open_app",
+      "arguments": {
+        "name": "spotify"
+      }
+    }
+  ],
+  "selection": {
+    "hits": 12,
+    "total": 12
+  },
+  "ctl_replies": 0,
+  "replies": 12
+}

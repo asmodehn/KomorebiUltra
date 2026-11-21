@@ -1,9 +1,15 @@
 # Komorebi × Goose — local-only agent integration
 
-* **Status:** Proposed
+* **Status:** design settled; work is sequenced in
+  [goose-roadmap.md](goose-roadmap.md), state in
+  [agents/handoff.md](agents/handoff.md)
 * **Date:** 2026-11-15
-* **Branch:** `feat/goose-agent` (from `origin/feat/overlay-mode` @ `ba1a183`)
+* **Branch:** `feat/goose-agent` (from `origin/feat/overlay-mode`)
 * **Spike:** [`spikes/goose-local/`](../spikes/goose-local/README.md)
+
+This document says *what* the target looks like and why. The roadmap says *when*
+and *how each step is tested*. Where they disagree, the measurement in the spike
+README wins.
 
 ## Goal
 
@@ -26,7 +32,7 @@ Qwen2.5-3B-Instruct Q4_K_M, CPU (8 threads), `llama-server`, 8k ctx.
 
 | Hypothesis | Result | Target |
 |---|---|---|
-| `<ctl>` control block parses 12/12 | **12/12** | ≥ 10/12 |
+| `<ctl>` control block parses 12/12 | **12/12** (raw API) | ≥ 10/12 |
 | Correct tool, correct args | **4/4** | ≥ 3/4 |
 | Stays quiet when no tool fits | **3/3** | ≥ 2/3 |
 | TTFT, short prompt | **0.06 s** | ≤ 1.5 s |
@@ -35,16 +41,43 @@ Qwen2.5-3B-Instruct Q4_K_M, CPU (8 threads), `llama-server`, 8k ctx.
 | Goose turn, warm prompt | **1.8 s** | < 20 s |
 | Goose turn, cold prompt | **41–75 s** | **fail** |
 
-Three findings shape the plan:
+Then the same questions through the **real ACP client** (`probe-acp.py`,
+`matrix.py`), which is what actually ships:
 
-* **Text control works.** A 3B reliably emits a JSON control block first and
-  then a short spoken reply. `<mood:X>` can be retired.
+| Metric | Goose defaults | Zero builtins | + short override | + skills off |
+|---|---|---|---|---|
+| Tools offered | 14 | 5 | 4 (5 with `load_skill`) | **4** |
+| System prompt | 4 274 chars | 2 768 chars | 1 777 chars | **1 549 chars** |
+| Tool schema | 8 688 chars | 1 889 chars | 1 889 chars | **1 425 chars** |
+| Tool selection, 12 realistic prompts | — | — | 11–12 / 12 | **12 / 12**, 3 runs |
+| Warm turn | — | 0.78 s first token | 0.24–0.33 s first token | 0.24–2.4 s |
+
+Five findings shape the plan:
+
+* **Text control works over the raw API, but not through Goose.** On a bare
+  prompt a 3B emits the JSON block 12/12. Through Goose's agent loop it emits it
+  **0–2 times in 12 replies**: once the model is also choosing tools it drops the
+  block. Emotion must therefore be a host heuristic (with `emote` as an optional
+  model tool), not a required output format.
 * **Prefill, not decode, is the cost.** Goose's system prompt is ~3.2k tokens;
   at 43–45 tok/s prefill that is ~72 s cold and 1.8 s warm. Everything after the
   stable prefix must be append-only.
 * **A crowded tool surface breaks a 3B.** Goose's default 14 tools made the
   model call `load` and `read_image` instead of the four tools it was given.
   With the same four tools over the raw API it was 7/7.
+* **Prompt *length*, not just tool count, breaks tool calling.** With Goose's
+  1 341-token system prompt and 5 tools, the model narrates ("I'll check the
+  active window…") and emits **no** call. The same tools with a 533–704-token
+  prompt produce the right call. `tool_choice:"required"` also forces it, which
+  proves the capability is there. A `system_prompt_override` restores it:
+  *"what am I working on?"* → `get_active_window`, every run.
+* **Both temperature and wording matter.** With llama-server's default (0.8)
+  the matrix scored 11/12 twice; pinning `GOOSE_TEMPERATURE=0.3` helped, but one
+  phrasing still missed intermittently. At temperature 0 the miss became
+  deterministic, which showed it was a prompt gap, not sampling: the model asked
+  the user to describe the page instead of looking. Adding the three screen
+  phrasings as examples to the persona made the gate 12/12 three runs in a row
+  at 0.3 and once at 0. Pin the temperature *and* write the phrasing down.
 
 ## Decisions
 
@@ -71,18 +104,24 @@ on Goose's `supports_vision` heuristic (which silently **drops** images for an
 unrecognised local model, `openai.rs:538`), and the privacy decision about *what
 may be looked at* stays in the component that knows what is on screen.
 
-### D3 — `<ctl>` replaces `<mood:…>`
+### D3 — Emotion is host-side, not a required model output
 
-The first line of every reply is a JSON control block, stripped before TTS and
-display:
+A 3B emits a JSON control block reliably only while it has nothing else to do.
+As soon as the same reply also has to pick a tool, it drops the block (measured:
+0–2 of 12 replies). Making it mandatory would burn tokens, fail often, and hide
+failures behind a parser.
 
-```json
-{"emotion":"thinking","gesture":"nod","speak":true}
-```
+So the face is driven by, in order:
 
-A heuristic fallback (`emotion.ts`) keeps behaviour sane if the model omits it.
-The block is emitted *first* so the host can start the face before the text
-stream finishes.
+1. **`emote`** — an optional model tool, called when the model feels like it
+   (`{"emotion":"happy","gesture":"wave"}`). Never required.
+2. **A heuristic** (`emotion.ts`) over the reply text, speech prosody and the
+   turn's event (error detected → `thinking`; user laughed → `happy`).
+
+That removes `<mood:X>` and `<ctl>` from the protocol entirely, keeps the
+model's output as plain speech, and means a reply is never withheld from TTS
+while the host waits for a control line. If a later model is good at it, the
+tool is the natural place to put it back.
 
 ### D4 — Vision lives in Komorebi
 
@@ -108,6 +147,18 @@ Volume, clipboard, media, timers: a deterministic pre-pass in Komorebi, before
 any model call. They are not tools the agent can choose to misuse, and they work
 with no model loaded.
 
+Goose's own skills extension (filesystem `SKILL.md` discovery, `load_skill`) is
+the opposite: it is injected into every session by the state machine and, in the
+spike, a 3B answered *"tell me a joke"* by loading `web-search` and looking for
+one online. It is disabled for the child process; the host pre-pass is the only
+skill mechanism the companion has.
+
+This is measured, not assumed. With the two-line `GOOSE_DISABLE_SKILLS=1` patch
+in `ops_skills.rs`: 4 tools (all Komorebi's), no `# Skills` block, system prompt
+**1 549 chars**, tool schema **1 425 chars**, 12/12 selection twice and zero
+`<ctl>` blocks. The clean fix is an upstream config key; until then the
+integration points at a patched binary.
+
 ## Topology
 
 ```
@@ -115,7 +166,7 @@ with no model loaded.
  mic ──► whisper ──►│ intent gate ──► trigger arbiter ──► turn queue   │
  screen ──► a11y ──►│        │                │                         │
                     │        └──► skills ─────┘                         │
-                    │                     │ text + <ctl>               │
+                    │                     │ text only                  │
                     │            ACP client (one long-lived child)      │
                     │                     │                            │
                     │        ┌────────────┴────────────┐               │
@@ -148,29 +199,48 @@ is the difference between 1.8 s and 72 s. Replace it with:
    way to get exactly zero builtins is to send the session's extension list
    explicitly on `session/new`: a non-empty `goose_extensions` is treated as
    "the whole session" (`server.rs:620`) and starts no defaults. Komorebi sends
-   only its own MCP server.
-3. **Persona via a recipe, not a user message.** A recipe's `instructions`
-   become a named system-prompt part (`ops_recipe.rs:137`). That is stable for
-   the whole session, so it costs prefill once. Re-sending persona in the user
-   message would invalidate the prefix on every turn.
-4. **Warm at startup.** One throwaway prompt as soon as the app is idle, so the
+   only its own MCP server. Measured: 14 tools → 5.
+3. **Persona via `system_prompt_override`, not a recipe.** After `session/new`,
+   send `_goose/unstable/session/system-prompt/set` with `mode: "set"`. This
+   *replaces* Goose's base prompt instead of appending to it: system prompt
+   2 768 → 1 777 chars, and it is the difference between the model narrating a
+   tool call and making one. A recipe (`_meta.recipeDeeplink`) also works and is
+   what the spike used first, but it appends ("# Additional Instructions") on
+   top of the base prompt, which is the thing that breaks a 3B.
+4. **Neutral working directory.** Goose injects the project's `AGENTS.md` /
+   `CLAUDE.md` as "Project Hints" when `cwd` is a repository (~700 chars in this
+   repo). The session `cwd` must be an app-owned empty directory.
+5. **Pin temperature.** `GOOSE_TEMPERATURE=0.3` in the child's environment.
+   Goose sends no `temperature` unless told to, so llama-server samples at its
+   own default (0.8) and tool selection becomes flaky (11/12 vs 12/12).
+6. **Warm at startup.** One throwaway prompt as soon as the app is idle, so the
    first real turn is warm.
+7. **Disable Goose's skills platform extension.** `load_skill` and the
+   `# Skills` block are injected unconditionally by the state machine
+   (`ops_skills.rs`), not by the extension list, so they survive "zero builtins".
+   It costs ~450 chars of prompt and one wrong tool. The spike carries a
+   two-line patch (`GOOSE_DISABLE_SKILLS=1`) to drop both; upstreaming it as a
+   config key is the clean fix.
 
 ### Prompt-cache discipline
 
 Order is fixed, most stable first:
 
 ```
-Goose base system prompt
-+ recipe instructions (persona, <ctl>, house rules)     ← stable
-+ tool schemas (komorebi MCP only)                      ← stable
-+ turn-context block (time, window, idle)               ← appended per turn
-+ user message / observation                            ← appended per turn
+Komorebi system prompt (override, replaces Goose's base)   ← stable
++ tool schemas (komorebi MCP only)                          ← stable
++ turn-context block (time, window, idle)                   ← appended per turn
++ user message / observation                                ← appended per turn
 ```
 
 Anything volatile — RAG hits, screen text, `sysctx` — goes **after** the stable
 prefix, inside the turn context. `sysctx.rs` currently "prepends to every
 prompt"; that has to move or every turn is a cold turn.
+
+The override is what makes this ordering possible: with Goose's base prompt
+still in front, the stable prefix is ~1 300 tokens of instructions that have
+nothing to do with a desktop companion, and the model's attention is spread
+across them.
 
 ## Trigger arbiter
 
@@ -200,65 +270,58 @@ Exactly what the cortex gets:
 | Tool | Returns |
 |---|---|
 | `get_active_window` | app, title, idle seconds |
-| `get_screen_text` | the semantic text map above |
+| `look_at_screen` | the semantic text map above |
 | `open_app` | ok / error |
-| `set_expression` | the `<ctl>` escape hatch for mid-turn changes |
+| `emote` | sets the face mid-turn; never required |
 | `look_at_screen(question)` | optional, later: VLM description as text |
 
 Deliberately absent: `shell`, `write`, `edit`, `read_image`, `load`,
-`extensionmanager`. A desktop companion that can run shell commands is a
-different product with a different threat model.
+`extensionmanager`, `load_skill`. A desktop companion that can run shell
+commands is a different product with a different threat model.
+
+Tool *descriptions* are part of the prompt and were measured to matter. The
+same four tools scored 11/12 until `look_at_screen`'s description grew the words
+"page", "dialog", "error message", "code", "form"; then 12/12. They should be
+written for a small model: what it returns, and the user phrasings that select
+it.
 
 ## What gets deleted
 
-The integration removes the parts of Komorebi that were a worse version of what
-Goose now does. Line counts are from the current tree.
+Nothing yet. Deletion is the last track, not the first: several of the modules
+below are still used by code that has no `:8080` equivalent, and a later session
+may find that what looks like duplication is load-bearing.
 
-| Path | Lines | Disposition |
-|---|---|---|
-| `src-tauri/crates/llm/` (`lib.rs` + `llama.rs`) | 429 | **delete.** In-process `llama.cpp` duplicated by `:8080`. |
-| `src-tauri/src/chat/tool_loop.rs` | 128 | **delete.** `<tool_call>` parsing and retry loop; the agent owns its loop. |
-| `src-tauri/src/chat/runner.rs` | 439 → ~150 | **shrink.** Routing, weather, RAG, history stay; the branch matrix goes. |
-| `src-tauri/src/chat/engines.rs` | 164 → ~60 | **shrink.** Keep `stream_acp`; drop `stream_local`/`stream_cloud` model-provider paths. |
-| `src-tauri/src/chat/prompts.rs` | 77 → ~25 | **shrink.** Persona + mood rules move to the recipe; keep the turn-context renderer. |
-| `src-tauri/crates/cloud/src/lib.rs` | 767 → ~250 | **split.** Keep OpenRouter (escape hatch) + skill classifier; drop the `LlmEngine`/`TokenStream` plumbing that only existed for the two deleted engines. |
-| `src-tauri/crates/cloud/src/acp.rs` | 499 → ~250 | **rewrite.** Per-turn subprocess → persistent session. Net −250. |
-| `src-tauri/src/tools.rs` | 237 → ~170 | **trim.** Drop the `screen_vision` tool arm and the `<tool_call>` protocol. |
-| `src-tauri/src/chat/vision.rs` | 121 | **move** to `crates/vision` as a front feature; no longer a chat branch. |
-| `src-tauri/src/local_classifier.rs` | 62 | **rewrite** onto the `:8080` HTTP client (was `komorebi_llm`). |
-| `src-tauri/src/emotion.ts` | — | **extend** `<mood:X>` parser to `<ctl>` + heuristic fallback. |
+The candidates, their current callers, and the evidence that would retire each
+one are in [goose-roadmap.md, track R](goose-roadmap.md#r--retirement). No file
+is removed until R1 has measured who calls it and R2 can name that evidence in
+the change.
 
-Net: ~1 500 lines removed, and the dependency graph loses its heaviest native
-crate.
+## How the work is sequenced
 
-Kept on purpose: `proactive.rs` (the tick loop, rewired to the arbiter),
-`skill_picker.rs`, `speak.rs`, `turn_log.rs`, `rag.rs`, `sysctx.rs` (moved into
-turn context).
+See [goose-roadmap.md](goose-roadmap.md) for the cards, gates (G0–G4), dependency
+graph and frontier. In short:
 
-## Phases
-
-1. **Boundary** — persistent ACP client, `session/new` with only the Komorebi
-   MCP server, recipe-carried persona, warm-up turn. Success: two consecutive
-   turns, second one under 2 s.
-2. **Cortex** — delete `crates/llm`, `tool_loop`, the per-turn engines; move
-   persona to the recipe; `<ctl>` parsing in `emotion.ts`.
-3. **Senses** — text screen map (`get_screen_text`), trigger arbiter A+B, route
-   proactive ticks through it; gate calls `:8080`.
-4. **Initiative** — barge-in cancel, cooldowns/quiet hours, spoken
-   acknowledgement for on-demand looking.
-5. **Vision (optional)** — `:8081` VLM sidecar + `look_at_screen(question)`.
-
-Phases 1–2 are the risky ones; 3–4 are where the companion starts feeling
-alive.
+* **T** builds the measuring stick, **A** the persistent session, **B** the MCP
+  tool surface, **C** the real app on that surface, **S** the initiative/body,
+  and **R** retirement.
+* Every new mechanism lands **dark** first, behind a switch that leaves the old
+  path working; a later card flips the switch.
+* The spine is `T1 → T2 → B3 → B1 → A1 → A2 → B2 → B4 → B5 → A3 → C1 → C2`.
+* `B3` (accessibility probe) is deliberately early: it can invalidate the shape
+  of `B4` and the latency budget in `C2`.
 
 ## Open questions
 
-* Can a recipe fully suppress Goose's base system prompt, or only append to it?
-  If it can only append, ~3.2k prefill is unavoidable and warm-up is mandatory.
-* Does `session/new` with explicit `goose_extensions` still honour
-  `mcp_servers` in the same request, or must the MCP server be expressed as a
-  `GooseExtension::Mcp`? (Code path suggests the latter.)
+* Whereas a recipe appended to Goose's base prompt, `system_prompt_override`
+  replaces it. What is lost? The base prompt carries the turn-context
+  explanation and response guidelines; the override's 1 777 chars are followed
+  only by `# Skills` and `# Extensions` sections (both droppable). No regression
+  was observed, but a 7B may want a paragraph about turn-context.
+* Skills are injected by the state machine, not the extension list. Waiting on
+  an upstream config key (`GOOSE_DISABLE_SKILLS` patch is two lines).
 * Accessibility tree quality per app on Linux (AT-SPI): VS Code and Firefox are
   good; Electron apps vary. Measure before committing to a11y-only.
-* Does the iGPU Vulkan build close the prefill gap? Rebuild in progress; if
-  prefill goes 43 → 150+ tok/s, the cold-start constraint mostly disappears.
+* Vulkan closed most of the prefill gap: **191 tok/s** with `-ngl 99` vs 84 on
+  CPU for a 3 030-token prompt (15.7 s vs 37.2 s), while decode stays at ~20
+  tok/s. Cold start is now ~16 s, not ~72 s, so warm-up is a nicety rather than
+  a requirement.

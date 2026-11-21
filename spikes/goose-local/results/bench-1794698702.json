@@ -1,0 +1,180 @@
+{
+  "model": "local",
+  "base": "http://127.0.0.1:8080",
+  "timestamp": 1794698669.0606267,
+  "tags": {
+    "good": 12,
+    "total": 12,
+    "rows": [
+      [
+        "hey, i'm back after a long day",
+        true,
+        "{\"emotion\": \"happy\", \"gesture\": \"nod\"}"
+      ],
+      [
+        "what's the weather like?",
+        true,
+        "{\"emotion\": \"neutral\", \"gesture\": \"nod\"}"
+      ],
+      [
+        "i broke the build again",
+        true,
+        "{\"emotion\": \"sad\", \"gesture\": \"nod\"}"
+      ],
+      [
+        "good news, i got the job!",
+        true,
+        "{\"emotion\": \"happy\", \"gesture\": \"nod\"}"
+      ],
+      [
+        "can you open spotify",
+        true,
+        "{\"emotion\": \"happy\", \"gesture\": \"nod\"}"
+      ],
+      [
+        "hmm, why is this failing",
+        true,
+        "{\"emotion\": \"thinking\", \"gesture\": \"nod\"}"
+      ],
+      [
+        "tell me something interesting",
+        true,
+        "{\"emotion\": \"happy\", \"gesture\": \"nod\"}"
+      ],
+      [
+        "sorry, i have to go",
+        true,
+        "{\"emotion\": \"happy\", \"gesture\": \"nod\"}"
+      ],
+      [
+        "i'm not sure i understand this code",
+        true,
+        "{\"emotion\": \"thinking\", \"gesture\": \"nod\"}"
+      ],
+      [
+        "that's amazing, thank you",
+        true,
+        "{\"emotion\": \"happy\", \"gesture\": \"nod\"}"
+      ],
+      [
+        "ugh, i lost the file",
+        true,
+        "{\"emotion\": \"sad\", \"gesture\": \"nod\"}"
+      ],
+      [
+        "what should i have for lunch",
+        true,
+        "{\"emotion\": \"happy\", \"gesture\": \"nod\"}"
+      ]
+    ]
+  },
+  "tools": {
+    "recall": [
+      4,
+      4
+    ],
+    "quiet": [
+      3,
+      3
+    ],
+    "rows": [
+      [
+        "what am i working on right now?",
+        "get_active_window",
+        "get_active_window",
+        "{}",
+        2.5138795589991787,
+        true
+      ],
+      [
+        "open spotify for me",
+        "open_app",
+        "open_app",
+        "{\"name\": \"spotify\"}",
+        1.2097871460027818,
+        true
+      ],
+      [
+        "remember that my wifi password is on the fridge",
+        "remember",
+        "remember",
+        "{\"text\": \"my wifi password is on the fridge\"}",
+        1.475341933000891,
+        true
+      ],
+      [
+        "take a screenshot, does this dialog look wrong?",
+        "take_screenshot",
+        "take_screenshot",
+        "{}",
+        1.0567036749998806,
+        true
+      ],
+      [
+        "how do i center a div in css?",
+        null,
+        null,
+        null,
+        3.9925633189996006,
+        true
+      ],
+      [
+        "tell me a joke",
+        null,
+        null,
+        null,
+        0.8810623489989666,
+        true
+      ],
+      [
+        "what is 17 times 23?",
+        null,
+        null,
+        null,
+        0.3691411700019671,
+        true
+      ]
+    ]
+  },
+  "latency": [
+    {
+      "ttft": 0.21879094500036445,
+      "decode": 20.456121370460732,
+      "usage": {
+        "completion_tokens": 22,
+        "prompt_tokens": 126,
+        "total_tokens": 148,
+        "prompt_tokens_details": {
+          "cached_tokens": 114
+        }
+      },
+      "chars": 87
+    },
+    {
+      "ttft": 0.053738829999929294,
+      "decode": 20.193018450203635,
+      "usage": {
+        "completion_tokens": 24,
+        "prompt_tokens": 126,
+        "total_tokens": 150,
+        "prompt_tokens_details": {
+          "cached_tokens": 125
+        }
+      },
+      "chars": 90
+    },
+    {
+      "ttft": 0.052494214000034845,
+      "decode": 20.446930284802477,
+      "usage": {
+        "completion_tokens": 22,
+        "prompt_tokens": 126,
+        "total_tokens": 148,
+        "prompt_tokens_details": {
+          "cached_tokens": 125
+        }
+      },
+      "chars": 87
+    }
+  ]
+}

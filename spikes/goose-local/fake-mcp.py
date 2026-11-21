@@ -24,12 +24,12 @@ button "Run" (1180,20 60x28)
 TOOLS = [
     {
         "name": "get_active_window",
-        "description": "Get the app name, window title and idle time of the window the user is looking at.",
+        "description": "Get the focused window: app name, window title and idle seconds. Use when the user asks what they are working on, or which app/window is focused.",
         "inputSchema": {"type": "object", "properties": {}},
     },
     {
         "name": "open_app",
-        "description": "Open an application by name on the user's desktop.",
+        "description": "Launch an app on the user's desktop by name (e.g. spotify, slack, terminal, browser).",
         "inputSchema": {
             "type": "object",
             "properties": {"name": {"type": "string"}},
@@ -38,12 +38,12 @@ TOOLS = [
     },
     {
         "name": "look_at_screen",
-        "description": "Read the text currently visible on the user's screen (element tree with window, panes, text and buttons).",
+        "description": "Read the text visible on the user's screen as a semantic element tree: window, panes, text, buttons. Use for anything about the screen: the page they are reading, a dialog, an error message, code, a form.",
         "inputSchema": {"type": "object", "properties": {}},
     },
     {
         "name": "emote",
-        "description": "Set the avatar's facial expression and gesture.",
+        "description": "Set the avatar's facial expression and gesture to match how you feel about the reply.",
         "inputSchema": {
             "type": "object",
             "properties": {
