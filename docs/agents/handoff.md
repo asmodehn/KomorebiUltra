@@ -35,6 +35,7 @@ pushed either; do not push it.
 | Mutations | Mutation operators/scripts are **scaffolding for developing tests** and stay outside the repo (`/tmp/opencode/goose-tdd/mutations/`). **No mutation test or harness is ever committed.** Rows written to validate a draft self-authored test are pruned from the final mutation proof once the tests are clean; only the report for the final test set is kept as evidence. |
 | `tdd-context-split` | Keep it a symlink. Do not replace it with a copied skill. |
 | Coverage | Coverage tooling is unavailable here; mutation proof is row-by-row, with survivors disclosed rather than hidden. |
+| Frontend gap (2026-11-22) | The Rust gates do **not** prove the app launches. `pnpm tauri dev` fails before Tauri starts: `@rolldown/binding-linux-x64-gnu@1.0.2` is in `pnpm-lock.yaml` but missing from `node_modules`, so Vite's `beforeDevCommand` dies with `Cannot find native binding`. Fix with `PATH=/usr/bin:$PATH pnpm install` (or `--force`) in the repo root. No card so far needed the frontend; the first desktop launch does. |
 | GUI | Do not open the app on the operator's desktop. Use agent frames / the private sway sandbox only if a later card truly needs GUI work. |
 | Sandbox | Ask before running the upstream sandbox: it unpacks `.deb` files. |
 | Privilege | `sudo` needs a password; ask the user to run privileged commands. Never route around a guardrail. |
