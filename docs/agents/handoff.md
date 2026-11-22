@@ -179,7 +179,7 @@ Qwen2.5-3B-Instruct Q4_K_M, Ryzen 7 5800H / Radeon iGPU, llama.cpp Vulkan
 | Model server | **already running** on `127.0.0.1:8080` (do not kill or restart it) |
 | Goose sessions DB / request logs | `~/.local/share/goose/sessions/sessions.db`; `~/.local/state/goose/logs/llm_request.*.jsonl` |
 | Neutral session dir | `/tmp/opencode/komorebi-session` |
-| Repo | `/home/alexv/src/komorebi` (this) |
+| Repo | `/home/alexv/Projects/komorebi` (this) |
 
 The Goose patch is an upstream question (a `skills.enabled` config key); until
 then the integration points at a patched binary.
@@ -187,7 +187,7 @@ then the integration points at a patched binary.
 ## Commands that work
 
 ```bash
-cd /home/alexv/src/komorebi/src-tauri
+cd /home/alexv/Projects/komorebi/src-tauri
 
 # final gates (default stable is too old)
 cargo +1.99.0 test -p komorebi --lib
