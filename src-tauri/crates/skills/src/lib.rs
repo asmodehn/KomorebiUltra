@@ -34,6 +34,8 @@ pub enum SkillError {
     Exec(String),
 }
 
+// `async_trait` adds `#[must_use]` to a future that is already must_use.
+#[allow(clippy::double_must_use)]
 #[async_trait]
 pub trait Skill: Send + Sync {
     fn name(&self) -> &'static str;

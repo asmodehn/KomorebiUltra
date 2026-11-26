@@ -95,10 +95,21 @@ pub(super) fn observe(app: &AppHandle<Wry>, evt: &ChatEventOut) {
     };
     let Some(mut line) = finished else { return };
     line["model_label"] = json!(model_label(app, &line));
-    line["cancelled"] = json!(app
+    let cancelled = app
         .try_state::<Arc<ChatService>>()
         .map(|s| s.cancel.load(Ordering::SeqCst))
-        .unwrap_or(false));
+        .unwrap_or(false);
+    line["cancelled"] = json!(cancelled);
+    // Cancel can be observed after the turn was recorded but before Done is
+    // written. A cancelled turn was not delivered, so its review metadata must
+    // not appear even though the producer attached it.
+    if cancelled {
+        if let Some(obj) = line.as_object_mut() {
+            obj.remove("session_prompt_text");
+            obj.remove("system_roles");
+            obj.remove("system_message_count");
+        }
+    }
     if let Some(reply) = line["reply"].as_str() {
         line["spoken"] = json!(sanitize_for_tts(reply));
     }
@@ -262,11 +273,19 @@ mod tests {
 
     const WINDOW_LINE: &str = "- window context: available source=harness-2 at=1900 app=org.example.Viewer x=200 y=300 w=640 h=480 state=background";
     const ACP_FIRST_TEXT_A: &str = "persona\n\ncontext\n\n- window context: available source=harness-2 at=1900 app=org.example.Viewer x=200 y=300 w=640 h=480 state=background\n\nhi";
-    const ACP_FIRST_TEXT_B: &str = "context\n\n- window context: available source=harness-2 at=1900 app=org.example.Viewer x=200 y=300 w=640 h=480 state=background\n\nhi";
+    const REUSED_PROMPT: &str = "context\n\n- window context: available source=harness-2 at=1900 app=org.example.Viewer x=200 y=300 w=640 h=480 state=background\n\nagain";
 
     fn acp_first_record() -> AcpTurnRecord {
         AcpTurnRecord {
             session_prompt_text: ACP_FIRST_TEXT_A.to_string(),
+            system_roles: vec![Role::System, Role::System, Role::System],
+            system_message_count: 3,
+        }
+    }
+
+    fn spec_record() -> AcpTurnRecord {
+        AcpTurnRecord {
+            session_prompt_text: REUSED_PROMPT.to_string(),
             system_roles: vec![Role::System, Role::System, Role::System],
             system_message_count: 3,
         }
@@ -320,6 +339,12 @@ mod tests {
         assert_eq!(label_for(Some("acp"), &l), "acp");
     }
 
+    /// Given an opted-in non-ACP turn whose context contains the bounded
+    ///   window-context line
+    /// When that turn-log line is finished
+    /// Then no session_prompt_text, system_roles or system_message_count field
+    ///   is added merely because the context contains that line
+    ///
     /// Given opted-in non-ACP turns on the skill, local and cloud routes
     /// When each turn-log line is finished
     /// Then ts, id, prompt, route, context, reply, streamed, first_token_ms and total_ms are unchanged (retained)
@@ -408,9 +433,46 @@ mod tests {
         assert!(skill.get("session_prompt_text").is_none());
         assert!(skill.get("system_roles").is_none());
         assert!(skill.get("system_message_count").is_none());
+
+        r.begin(
+            "t4",
+            "cloud with window line",
+            "ts",
+            json!({"lang": "en", "window_line": WINDOW_LINE}),
+            1000,
+        );
+        assert!(r.on_event(&started("t4", "cloud"), 1001).is_none());
+        assert!(r.on_event(&token("t4", "window answer"), 1300).is_none());
+        let cloud = r
+            .on_event(
+                &ChatEventOut::Done {
+                    id: "t4".into(),
+                    full_text: "window answer".into(),
+                },
+                2000,
+            )
+            .expect("done finishes the cloud window-line turn");
+        assert_eq!(cloud["prompt"], "cloud with window line");
+        assert_eq!(cloud["route"], "cloud");
+        assert_eq!(cloud["context"]["window_line"], WINDOW_LINE);
+        assert_eq!(cloud["reply"], "window answer");
+        assert_eq!(cloud["streamed"], "window answer");
+        assert!(cloud.get("error").is_none());
+        assert!(cloud.get("session_prompt_text").is_none());
+        assert!(cloud.get("system_roles").is_none());
+        assert!(cloud.get("system_message_count").is_none());
         assert!(r.pending.is_empty());
     }
 
+    /// Given a completed ACP turn on a reused session whose attached record
+    ///   holds the exact final outbound prompt, with roles and count for only
+    ///   the leading system run
+    /// When that turn-log line is finished
+    /// Then its session_prompt_text is that exact final prompt verbatim, with
+    ///   the literal roles and count, and no replayed history, persona text or
+    ///   late system tool result
+    /// And all pre-existing turn-log fields and the acp route label are unchanged
+    ///
     /// Given an ACP first turn and a later turn on a reused session, each carrying a literal
     ///   expected text, role list and count for its leading system messages, with the bounded
     ///   window line present in the text
@@ -467,12 +529,8 @@ mod tests {
         assert!(line.get("error").is_none());
         assert!(r.pending.is_empty());
 
-        let later = AcpTurnRecord {
-            session_prompt_text: ACP_FIRST_TEXT_B.to_string(),
-            system_roles: vec![Role::System, Role::System, Role::System],
-            system_message_count: 3,
-        };
-        r.begin("t2", "hi", "ts", json!({}), 1000);
+        let later = spec_record();
+        r.begin("t2", "again", "ts", json!({}), 1000);
         r.record_acp("t2", &later);
         assert!(r.on_event(&started("t2", "acp"), 1001).is_none());
         assert!(r.on_event(&token("t2", "reply "), 1300).is_none());
@@ -486,7 +544,7 @@ mod tests {
                 2000,
             )
             .expect("done finishes the later turn");
-        assert_eq!(line["session_prompt_text"], ACP_FIRST_TEXT_B);
+        assert_eq!(line["session_prompt_text"], REUSED_PROMPT);
         assert!(line["session_prompt_text"]
             .as_str()
             .unwrap()
@@ -500,9 +558,22 @@ mod tests {
                 "ACP turn log must not carry {token}"
             );
         }
+        assert!(!line["session_prompt_text"]
+            .as_str()
+            .unwrap()
+            .contains("persona"));
+        assert!(!line["session_prompt_text"]
+            .as_str()
+            .unwrap()
+            .contains("tool result"));
+        assert!(!line["session_prompt_text"].as_str().unwrap().contains("hi"));
+        assert!(!line["session_prompt_text"]
+            .as_str()
+            .unwrap()
+            .contains("hello"));
         assert_eq!(line["system_roles"], json!(["system", "system", "system"]));
         assert_eq!(line["system_message_count"], 3);
-        assert_eq!(line["prompt"], "hi");
+        assert_eq!(line["prompt"], "again");
         assert_eq!(line["route"], "acp");
         assert_eq!(line["reply"], "reply text");
         assert_eq!(line["streamed"], "reply text");
@@ -512,6 +583,13 @@ mod tests {
         assert!(r.pending.is_empty());
     }
 
+    /// Given ACP turns on a reused session whose records are attached before
+    ///   failure, one failing after Started and one failing before Started
+    /// When their error events are observed
+    /// Then no session_prompt_text, system_roles or system_message_count field
+    ///   is written to either finished line
+    /// And error/first-token/reply handling is unchanged
+    ///
     /// Given an ACP turn whose request fails after its record was attached, an ACP turn
     ///   that fails before Started, and an unknown turn id with an attached record
     /// When error events and an unknown-turn token are observed
@@ -522,9 +600,9 @@ mod tests {
         let mut r = Recorder::default();
         r.record_acp("ghost", &acp_first_record());
         assert!(r.on_event(&token("ghost", "x"), 5).is_none());
-        r.begin("t2", "hi", "ts", json!({}), 0);
+        r.begin("t2", "again", "ts", json!({}), 0);
         assert!(r.on_event(&started("t2", "acp"), 1).is_none());
-        r.record_acp("t2", &acp_first_record());
+        r.record_acp("t2", &spec_record());
         let line = r
             .on_event(
                 &ChatEventOut::Error {
@@ -542,8 +620,8 @@ mod tests {
         assert!(line.get("system_message_count").is_none());
         assert!(r.pending.is_empty());
 
-        r.begin("t3", "hi", "ts", json!({}), 0);
-        r.record_acp("t3", &acp_first_record());
+        r.begin("t3", "again", "ts", json!({}), 0);
+        r.record_acp("t3", &spec_record());
         let early = r
             .on_event(
                 &ChatEventOut::Error {

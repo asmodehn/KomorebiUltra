@@ -276,7 +276,10 @@ mod tests {
             .map(|rd| {
                 rd.flatten()
                     .filter(|e| {
-                        e.file_name().to_string_lossy().chars().all(|c| c.is_ascii_digit())
+                        e.file_name()
+                            .to_string_lossy()
+                            .chars()
+                            .all(|c| c.is_ascii_digit())
                     })
                     .filter(|e| {
                         String::from_utf8_lossy(
@@ -321,7 +324,10 @@ mod tests {
             }
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
-        panic!("fixture log {} never recorded {want} prompts", path.display());
+        panic!(
+            "fixture log {} never recorded {want} prompts",
+            path.display()
+        );
     }
 
     fn count_in(m: &[Value], method: &str) -> usize {
@@ -374,8 +380,8 @@ mod tests {
         {
             let _env = EnvGuard::capture();
             let u = Scratch::new("clear-upstream-reset");
-            std::env::set_var("KOMOREBI_AGENT_WORKSPACE", &u.cwd());
-            std::env::set_var("FAKE_ACP_LOG", &u.log());
+            std::env::set_var("KOMOREBI_AGENT_WORKSPACE", u.cwd());
+            std::env::set_var("FAKE_ACP_LOG", u.log());
             std::env::set_var("FAKE_ACP_REPLY", "upstream reply");
             std::env::set_var("FAKE_ACP_CHUNKS", "2");
             std::env::set_var("FAKE_ACP_DELAY", "0.05");

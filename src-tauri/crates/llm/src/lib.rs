@@ -77,6 +77,8 @@ pub struct CompletionOptions {
     pub temperature: Option<f32>,
 }
 
+// `async_trait` adds `#[must_use]` to futures that are already must_use.
+#[allow(clippy::double_must_use)]
 #[async_trait]
 pub trait LlmEngine: Send + Sync {
     async fn stream_chat(&self, messages: &[ChatMessage]) -> Result<LlmStream, LlmError>;

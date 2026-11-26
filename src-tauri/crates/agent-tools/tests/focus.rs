@@ -62,7 +62,10 @@ fn quoted(input: &str) -> Option<String> {
 impl PrivateX {
     fn new(number: u32, title: &str, publish_active: bool) -> Self {
         let socket = format!("/tmp/.X11-unix/X{number}");
-        assert!(!Path::new(&socket).exists(), "display :{number} is not free");
+        assert!(
+            !Path::new(&socket).exists(),
+            "display :{number} is not free"
+        );
         let display = format!(":{number}");
         let xvfb = Command::new("Xvfb")
             .arg(&display)
@@ -116,7 +119,15 @@ impl PrivateX {
         if publish_active {
             let _ = out(Command::new("xprop")
                 .env("DISPLAY", &fixture.display)
-                .args(["-root", "-f", "_NET_ACTIVE_WINDOW", "32x", "-set", "_NET_ACTIVE_WINDOW", &wid]));
+                .args([
+                    "-root",
+                    "-f",
+                    "_NET_ACTIVE_WINDOW",
+                    "32x",
+                    "-set",
+                    "_NET_ACTIVE_WINDOW",
+                    &wid,
+                ]));
         } else {
             let _ = out(Command::new("xprop")
                 .env("DISPLAY", &fixture.display)
@@ -124,11 +135,23 @@ impl PrivateX {
         }
         let _ = out(Command::new("xprop")
             .env("DISPLAY", &fixture.display)
-            .args(["-id", &wid, "-f", "_NET_WM_NAME", "8u", "-set", "_NET_WM_NAME", title]));
+            .args([
+                "-id",
+                &wid,
+                "-f",
+                "_NET_WM_NAME",
+                "8u",
+                "-set",
+                "_NET_WM_NAME",
+                title,
+            ]));
         sleep(Duration::from_millis(100));
 
         let (app, observed_title) = fixture.agree(publish_active);
-        assert_eq!(observed_title, title, "independent instruments must agree on title");
+        assert_eq!(
+            observed_title, title,
+            "independent instruments must agree on title"
+        );
         fixture.app = app;
         fixture
     }
@@ -141,11 +164,11 @@ impl PrivateX {
         let wm_name = quoted(&out(Command::new("xprop")
             .env("DISPLAY", &self.display)
             .args(["-id", &self.wid, "WM_NAME"])))
-            .unwrap_or_default();
+        .unwrap_or_default();
         let net_name = quoted(&out(Command::new("xprop")
             .env("DISPLAY", &self.display)
             .args(["-id", &self.wid, "_NET_WM_NAME"])))
-            .unwrap_or_default();
+        .unwrap_or_default();
         let class = out(Command::new("xprop")
             .env("DISPLAY", &self.display)
             .args(["-id", &self.wid, "WM_CLASS"]));
@@ -161,7 +184,10 @@ impl PrivateX {
             self.wid.parse::<u64>().expect("numeric window id")
         );
         let toplevels = children.lines().filter(|l| l.contains(&hex)).count();
-        assert_eq!(focus_name, wm_name, "focus instrument disagrees with WM_NAME");
+        assert_eq!(
+            focus_name, wm_name,
+            "focus instrument disagrees with WM_NAME"
+        );
         assert_eq!(wm_name, net_name, "WM_NAME disagrees with _NET_WM_NAME");
         assert!(!app.is_empty(), "WM_CLASS has no app token");
         assert_eq!(toplevels, 1, "desktop must have exactly one window");
@@ -262,8 +288,15 @@ fn tools_call_reports_confirmed_focus_observed_by_independent_instruments() {
     let lower = text.to_lowercase();
     assert!(lower.contains(&fixture.title.to_lowercase()), "{text}");
     assert!(lower.contains(&fixture.app.to_lowercase()), "{text}");
-    for marker in UNCONFIRMED.iter().chain(BASIS.iter()).chain(SCREEN_MARKERS.iter()) {
-        assert!(!lower.contains(marker), "confirmed reply must not hedge: {marker} in {text}");
+    for marker in UNCONFIRMED
+        .iter()
+        .chain(BASIS.iter())
+        .chain(SCREEN_MARKERS.iter())
+    {
+        assert!(
+            !lower.contains(marker),
+            "confirmed reply must not hedge: {marker} in {text}"
+        );
     }
     assert_eq!(reply["result"]["isError"], false);
     assert!(reply.get("error").is_none());

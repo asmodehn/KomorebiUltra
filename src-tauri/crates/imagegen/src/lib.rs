@@ -76,6 +76,8 @@ pub struct GenerateOk {
     pub revised_prompt: Option<String>,
 }
 
+// `async_trait` adds `#[must_use]` to a future that is already must_use.
+#[allow(clippy::double_must_use)]
 #[async_trait::async_trait]
 pub trait Generator: Send + Sync {
     async fn generate(&self, req: &GenerateRequest) -> Result<GenerateOk>;

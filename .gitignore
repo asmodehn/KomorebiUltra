@@ -45,3 +45,6 @@ Thumbs.db
 
 # Python spike cache
 __pycache__/
+
+# Local GUI sandbox (unpacked sway, runtime sockets, screenshots)
+.sandbox/

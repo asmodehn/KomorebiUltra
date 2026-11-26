@@ -73,13 +73,15 @@ fn props(id: &str) -> Option<(String, String)> {
     let mut title = None;
     for line in text.lines() {
         let strings = quoted(line);
-        let Some(first) = strings.first() else { continue };
+        let Some(first) = strings.first() else {
+            continue;
+        };
         if line.starts_with("WM_CLASS") {
             app = Some(first.clone());
-        } else if line.starts_with("_NET_WM_NAME") || line.starts_with("WM_NAME") {
-            if title.is_none() {
-                title = Some(first.clone());
-            }
+        } else if (line.starts_with("_NET_WM_NAME") || line.starts_with("WM_NAME"))
+            && title.is_none()
+        {
+            title = Some(first.clone());
         }
     }
     Some((app?, title?))
@@ -130,7 +132,10 @@ mod tests {
             Some("0x200024".into())
         );
         assert_eq!(window_id("_NET_ACTIVE_WINDOW(CARDINAL) = 0x0"), None);
-        assert_eq!(window_id("_NET_ACTIVE_WINDOW:  no such atom on any window."), None);
+        assert_eq!(
+            window_id("_NET_ACTIVE_WINDOW:  no such atom on any window."),
+            None
+        );
     }
 
     #[test]
@@ -141,13 +146,15 @@ mod tests {
         let mut title = None;
         for line in text.lines() {
             let strings = quoted(line);
-            let Some(first) = strings.first() else { continue };
+            let Some(first) = strings.first() else {
+                continue;
+            };
             if line.starts_with("WM_CLASS") {
                 app = Some(first.clone());
-            } else if line.starts_with("_NET_WM_NAME") || line.starts_with("WM_NAME") {
-                if title.is_none() {
-                    title = Some(first.clone());
-                }
+            } else if (line.starts_with("_NET_WM_NAME") || line.starts_with("WM_NAME"))
+                && title.is_none()
+            {
+                title = Some(first.clone());
             }
         }
         assert_eq!(app.as_deref(), Some("xmessage"));

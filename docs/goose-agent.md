@@ -3,17 +3,17 @@
 * **Status:** design settled; work is sequenced in
   [goose-roadmap.md](goose-roadmap.md), state in
   [agents/handoff.md](agents/handoff.md)
-* **Date:** 2026-11-15; implementation note refreshed 2026-11-22
-* **Branch:** `feat/goose-agent-tdd` (from `origin/develop` @ `bcab2c4`). B1, A1,
-  A2, A3+F1 and the G3 recording gate are in this tree; the old
-  `feat/goose-agent` tip `22d12f6` is not.
+* **Date:** 2026-11-15; implementation note refreshed 2026-11-27
+* **Branch:** `feat/goose-agent-tdd` (merged with `origin/develop` @ `6c1f1a9`).
+  B1, A1, A2, A3+F1, the G3 recording gate and the exact-prompt ACP turn record
+  are in this tree; the old `feat/goose-agent` tip `22d12f6` is not.
 * **Spike:** [`spikes/goose-local/`](../spikes/goose-local/README.md)
 
 This document says *what* the target looks like and why. The roadmap says *when*
 and *how each step is tested*. Where they disagree, the measurement in the spike
 README wins.
 
-## What has landed so far (2026-11-22)
+## What has landed so far (2026-11-27)
 
 The design below is unchanged in intent; these are the places where the tree
 now implements it:
@@ -26,6 +26,7 @@ now implements it:
 | MCP tool seam | `crates/agent-tools` (B1) | dark; `get_active_window` only, Wayland focus path still open |
 | Latency gate | `crates/cloud/tests/g3_warm.rs` (G3) | recorded; MISS prints and passes |
 | F1 correction | `deliver_prompts` in `engines.rs` | replay `Err` propagates; cancel is non-error and checked mid-stream |
+| Exact-prompt dev record | `acp_turn_record` in `engines.rs` and the final-write guard in `turn_log.rs` | completed reused turns record the exact wire prompt; cancel and failure strip the metadata; evidence in [agents/acp-turn-record-evidence.md](agents/acp-turn-record-evidence.md) |
 
 Not yet implemented: A4 resync, B2/B4/B5 tools, C1's serialisable profile,
 C2–C4 composition, the S body cards, and R1–R3 retirement. Retire nothing
@@ -72,12 +73,12 @@ Then the same questions through the **real ACP client** (`probe-acp.py`,
 | Tool selection, 12 realistic prompts | — | — | 11–12 / 12 | **12 / 12**, 3 runs |
 | Warm turn | — | 0.78 s first token | 0.24–0.33 s first token | 0.24–2.4 s |
 
-The G3 gate (`crates/cloud/tests/g3_warm.rs`, 2026-11-22) records the warm
-second turn on the rewritten A2 path instead of asserting a single number:
-two real runs gave **734 ms PASS** and **2.67 s MISS** against the strict
+The G3 gate (`crates/cloud/tests/g3_warm.rs`) records the warm second turn on
+the rewritten A2 path instead of asserting a single number: three real runs
+gave **734 ms PASS**, **2.67 s MISS** and **2.94 s MISS** against the strict
 `< 2 s` target. A MISS prints and passes. The variance is an open C1/C2
 product question (prompt / tool round-trip / warm-up), not a transport
-regression; both recordings are in the handoff.
+regression; all recordings are in the handoff.
 
 Five findings shape the plan:
 
@@ -359,9 +360,10 @@ graph and frontier. In short:
 * Every new mechanism lands **dark** first, behind a switch that leaves the old
   path working; a later card flips the switch.
 * The original spine was
-  `T1 → T2 → B3 → B1 → A1 → A2 → B2 → B4 → B5 → A3 → C1 → C2`. As of 2026-11-22
+  `T1 → T2 → B3 → B1 → A1 → A2 → B2 → B4 → B5 → A3 → C1 → C2`. As of 2026-11-27
   the done prefix is `T1 → T2 → B3 → B1 → A1 → A2 → A3` plus the G3 recording
-  gate; from there: `A4 → B2 → B4 → C1 → B5 → C2`.
+  gate and the exact-prompt ACP turn record; from there:
+  `A4 → B2 → B4 → C1 → B5 → C2`.
 * `B3` (accessibility probe) was deliberately early: it could invalidate the
   shape of `B4` and the latency budget in `C2`. It did; both were recut.
 
@@ -378,7 +380,7 @@ graph and frontier. In short:
   this host for the primary text source (B3: 0 text nodes in 4 ms); other app
   classes remain untested. B4 must establish a capture path before promising
   any text.
-* Warm-turn latency is variable (734 ms PASS / 2.67 s MISS in G3). Whether the
+* Warm-turn latency is variable (734 ms PASS / 2.67 s and 2.94 s MISS in G3). Whether the
   slow runs come from the prompt, a tool round-trip, warm-up or server
   contention is open and belongs to C1/C2, not to the transport cards.
 * Vulkan closed most of the prefill gap: **191 tok/s** with `-ngl 99` vs 84 on

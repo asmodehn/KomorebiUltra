@@ -121,10 +121,16 @@ fn tools_list_is_the_measured_one_tool_contract() {
         .as_str()
         .unwrap()
         .contains("which app/window is focused"));
-    assert_eq!(tools[0]["inputSchema"], serde_json::json!({"type": "object", "properties": {}}));
+    assert_eq!(
+        tools[0]["inputSchema"],
+        serde_json::json!({"type": "object", "properties": {}})
+    );
     assert!(tools[0]["inputSchema"].get("required").is_none());
     for absent in ["open_app", "look_at_screen", "emote"] {
-        assert!(!tools.iter().any(|t| t["name"] == absent), "{absent} must stay out");
+        assert!(
+            !tools.iter().any(|t| t["name"] == absent),
+            "{absent} must stay out"
+        );
     }
 }
 

@@ -762,8 +762,14 @@ mod tests {
         let start = t.start();
         assert_eq!(start["method"], "initialize");
         assert_eq!(start["params"]["protocolVersion"], 1);
-        assert_eq!(start["params"]["clientCapabilities"]["fs"]["readTextFile"], false);
-        assert_eq!(start["params"]["clientCapabilities"]["fs"]["writeTextFile"], false);
+        assert_eq!(
+            start["params"]["clientCapabilities"]["fs"]["readTextFile"],
+            false
+        );
+        assert_eq!(
+            start["params"]["clientCapabilities"]["fs"]["writeTextFile"],
+            false
+        );
         assert_eq!(start["params"]["clientCapabilities"]["terminal"], false);
         let s = t.on_message(&parse(
             r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}"#,
@@ -788,9 +794,15 @@ mod tests {
             other => panic!("expected a request, got {other:?}"),
         };
         assert_eq!(params["_meta"]["systemPrompt"], "komorebi system");
-        assert_eq!(params["_meta"]["claudeCode"]["options"]["settingSources"], json!([]));
+        assert_eq!(
+            params["_meta"]["claudeCode"]["options"]["settingSources"],
+            json!([])
+        );
         assert_eq!(params["_meta"]["claudeCode"]["options"]["tools"], json!([]));
-        assert_eq!(params["_meta"]["claudeCode"]["options"]["persistSession"], false);
+        assert_eq!(
+            params["_meta"]["claudeCode"]["options"]["persistSession"],
+            false
+        );
     }
 
     #[test]
@@ -821,7 +833,10 @@ mod tests {
         // added row: reject_once first, different id text (kind, not position)
         let reordered = r#"{"jsonrpc":"2.0","id":10,"method":"session/request_permission","params":{"options":[{"optionId":"nope","kind":"reject_once"},{"optionId":"ok","kind":"allow_once"}]}}"#;
         let reply = agent_request(&parse(reordered)).unwrap();
-        assert_eq!(reply["result"]["outcome"], json!({"outcome":"selected","optionId":"nope"}));
+        assert_eq!(
+            reply["result"]["outcome"],
+            json!({"outcome":"selected","optionId":"nope"})
+        );
     }
 
     /// Given an unknown agent request and a notification; when answered; then
@@ -832,7 +847,10 @@ mod tests {
         let req = r#"{"jsonrpc":"2.0","id":9,"method":"fs/read_text_file","params":{}}"#;
         let reply = agent_request(&parse(req)).unwrap();
         assert_eq!(reply["error"]["code"], -32601);
-        assert!(reply["error"]["message"].as_str().unwrap().contains("fs/read_text_file"));
+        assert!(reply["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("fs/read_text_file"));
         assert!(agent_request(&parse(r#"{"jsonrpc":"2.0","method":"session/update"}"#)).is_none());
     }
 
@@ -899,6 +917,13 @@ mod tests {
         assert_eq!(sentinel.system_message_count, 3);
     }
 
+    /// Given a later turn on a reused session whose history also contains a
+    ///   mid-conversation system tool result
+    /// When that turn's record is built without the persona
+    /// Then its text is the exact final outbound prompt and its roles/count
+    ///   describe only the leading system run, excluding the late system message
+    /// And the earlier exchange is still not replayed
+    ///
     /// Given a later turn with fresh context and an earlier exchange, plus a turn whose
     ///   only system message is the leading persona and whose tool result is mid-conversation
     /// When the per-turn ACP record is built on a reused session without the persona
@@ -949,6 +974,30 @@ mod tests {
         assert_eq!(without_persona.session_prompt_text, "again");
         assert_eq!(without_persona.system_roles, vec![Role::System]);
         assert_eq!(without_persona.system_message_count, 1);
+
+        // R2 row: the exact reused-session record, with a late system tool
+        // result that must not enter the roles or count.
+        let spec_messages = [
+            ChatMessage::system("persona"),
+            ChatMessage::system("context"),
+            ChatMessage::system(WINDOW_LINE),
+            ChatMessage::user("hi"),
+            ChatMessage::assistant("hello"),
+            ChatMessage::system("tool result"),
+            ChatMessage::user("again"),
+        ];
+        let spec_expected = format!("context\n\n{WINDOW_LINE}\n\nagain");
+        let spec_record = AcpTurnRecord::from_messages(&spec_messages, false);
+        assert_eq!(spec_record.session_prompt_text, spec_expected);
+        assert_eq!(
+            spec_record.system_roles,
+            vec![Role::System, Role::System, Role::System]
+        );
+        assert_eq!(spec_record.system_message_count, 3);
+        assert!(!spec_record.session_prompt_text.contains("persona"));
+        assert!(!spec_record.session_prompt_text.contains("tool result"));
+        assert!(!spec_record.session_prompt_text.contains("hi"));
+        assert!(!spec_record.session_prompt_text.contains("hello"));
     }
 
     /// Given a first-turn record built from persona, context and window-line messages and a
@@ -1015,7 +1064,10 @@ mod tests {
         let _guard = crate::acp::TEST_ENV_LOCK.lock().unwrap();
         let saved_path = std::env::var_os("PATH");
         let saved_home = std::env::var_os("HOME");
-        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
         let tmp = std::env::temp_dir().join(format!(
             "komorebi-a2-from-command-{}-{nanos}",
             std::process::id()

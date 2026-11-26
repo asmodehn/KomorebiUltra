@@ -180,6 +180,13 @@ mod tests {
     //! tests, which passed 6/6 before the flip.
     use super::*;
 
+    type SplitRow<'a> = (
+        Vec<ChatMessage>,
+        &'a str,
+        Vec<ChatMessage>,
+        Vec<ChatMessage>,
+    );
+
     /// Given a slice whose leading System block is followed by conversation,
     /// with an optional System message after history starts, and given a slice
     /// with no leading System / with only Systems — When `split(messages)` —
@@ -190,9 +197,13 @@ mod tests {
     /// existing `turn_text` tests.
     #[test]
     fn split_partitions_the_leading_system_block() {
-        let rows: Vec<(Vec<ChatMessage>, &str, Vec<ChatMessage>, Vec<ChatMessage>)> = vec![
+        let rows: Vec<SplitRow<'_>> = vec![
             (
-                vec![ChatMessage::system("persona"), ChatMessage::system("context"), ChatMessage::user("hi")],
+                vec![
+                    ChatMessage::system("persona"),
+                    ChatMessage::system("context"),
+                    ChatMessage::user("hi"),
+                ],
                 "persona",
                 vec![ChatMessage::system("context")],
                 vec![ChatMessage::user("hi")],
@@ -222,7 +233,10 @@ mod tests {
                 vec![ChatMessage::user("hi"), ChatMessage::assistant("hello")],
             ),
             (
-                vec![ChatMessage::system("persona"), ChatMessage::system("context")],
+                vec![
+                    ChatMessage::system("persona"),
+                    ChatMessage::system("context"),
+                ],
                 "persona",
                 vec![ChatMessage::system("context")],
                 vec![],
@@ -253,15 +267,26 @@ mod tests {
     fn outbound_keeps_only_user_turns_in_order() {
         let rows: Vec<(Vec<ChatMessage>, Vec<ChatMessage>)> = vec![
             (
-                vec![ChatMessage::user("hi"), ChatMessage::assistant("hello"), ChatMessage::user("again")],
+                vec![
+                    ChatMessage::user("hi"),
+                    ChatMessage::assistant("hello"),
+                    ChatMessage::user("again"),
+                ],
                 vec![ChatMessage::user("hi"), ChatMessage::user("again")],
             ),
             (
-                vec![ChatMessage::system("tool result"), ChatMessage::assistant("hello"), ChatMessage::user("again")],
+                vec![
+                    ChatMessage::system("tool result"),
+                    ChatMessage::assistant("hello"),
+                    ChatMessage::user("again"),
+                ],
                 vec![ChatMessage::user("again")],
             ),
             (vec![ChatMessage::assistant("hello")], vec![]),
-            (vec![ChatMessage::user("a"), ChatMessage::user("b")], vec![ChatMessage::user("a"), ChatMessage::user("b")]),
+            (
+                vec![ChatMessage::user("a"), ChatMessage::user("b")],
+                vec![ChatMessage::user("a"), ChatMessage::user("b")],
+            ),
         ];
         for (history, expected) in rows {
             let out = outbound(&history);
@@ -282,11 +307,19 @@ mod tests {
     fn delta_emits_only_the_unsent_user_suffix() {
         let new_rows: Vec<(Vec<ChatMessage>, Vec<ChatMessage>)> = vec![
             (
-                vec![ChatMessage::user("hi"), ChatMessage::assistant("hello"), ChatMessage::user("again")],
+                vec![
+                    ChatMessage::user("hi"),
+                    ChatMessage::assistant("hello"),
+                    ChatMessage::user("again"),
+                ],
                 vec![ChatMessage::user("hi")],
             ),
             (
-                vec![ChatMessage::user("hi"), ChatMessage::system("tool result"), ChatMessage::user("again")],
+                vec![
+                    ChatMessage::user("hi"),
+                    ChatMessage::system("tool result"),
+                    ChatMessage::user("again"),
+                ],
                 vec![ChatMessage::user("hi")],
             ),
         ];
@@ -322,10 +355,22 @@ mod tests {
     #[test]
     fn delta_restarts_on_shorter_or_rewritten_prefix() {
         let rows: Vec<(Vec<ChatMessage>, Vec<ChatMessage>)> = vec![
-            (vec![ChatMessage::user("hi")], vec![ChatMessage::user("hi"), ChatMessage::user("again")]),
-            (vec![ChatMessage::user("hi"), ChatMessage::user("other")], vec![ChatMessage::user("hi"), ChatMessage::user("again")]),
-            (vec![ChatMessage::assistant("hello")], vec![ChatMessage::user("hi")]),
-            (vec![ChatMessage::user("other")], vec![ChatMessage::user("hi")]),
+            (
+                vec![ChatMessage::user("hi")],
+                vec![ChatMessage::user("hi"), ChatMessage::user("again")],
+            ),
+            (
+                vec![ChatMessage::user("hi"), ChatMessage::user("other")],
+                vec![ChatMessage::user("hi"), ChatMessage::user("again")],
+            ),
+            (
+                vec![ChatMessage::assistant("hello")],
+                vec![ChatMessage::user("hi")],
+            ),
+            (
+                vec![ChatMessage::user("other")],
+                vec![ChatMessage::user("hi")],
+            ),
         ];
         for (history, sent) in rows {
             assert!(matches!(delta(&history, &sent), HistoryDelta::Restart));
@@ -344,11 +389,22 @@ mod tests {
             ("prompt\n", vec![], "prompt\n"),
             (
                 "go",
-                vec![ChatMessage::system("ctx one  \n"), ChatMessage::system("ctx two\t")],
+                vec![
+                    ChatMessage::system("ctx one  \n"),
+                    ChatMessage::system("ctx two\t"),
+                ],
                 "ctx one\n\nctx two\n\ngo",
             ),
-            ("go", vec![ChatMessage::system("  ctx one  \n")], "  ctx one\n\ngo"),
-            ("prompt\n", vec![ChatMessage::system("ctx one  \n")], "ctx one\n\nprompt\n"),
+            (
+                "go",
+                vec![ChatMessage::system("  ctx one  \n")],
+                "  ctx one\n\ngo",
+            ),
+            (
+                "prompt\n",
+                vec![ChatMessage::system("ctx one  \n")],
+                "ctx one\n\nprompt\n",
+            ),
         ];
         for (prompt, context, expected) in rows {
             assert_eq!(render(prompt, &context), expected);
@@ -379,7 +435,11 @@ mod tests {
     /// the recorded prefix unchanged and the next plan asks again.
     #[test]
     fn session_plan_continue_and_commit() {
-        let m1 = vec![ChatMessage::system("persona"), ChatMessage::system("context"), ChatMessage::user("hi")];
+        let m1 = vec![
+            ChatMessage::system("persona"),
+            ChatMessage::system("context"),
+            ChatMessage::user("hi"),
+        ];
         let m2 = vec![
             ChatMessage::system("persona"),
             ChatMessage::system("context"),
@@ -474,7 +534,10 @@ mod tests {
         }
         assert_eq!(pending.sent(), &[ChatMessage::user("hi")]);
         pending.commit(&before_b);
-        assert_eq!(pending.sent(), &[ChatMessage::user("hi"), ChatMessage::user("again")]);
+        assert_eq!(
+            pending.sent(),
+            &[ChatMessage::user("hi"), ChatMessage::user("again")]
+        );
     }
 
     /// Given a recorded persona/sent prefix and a new transcript — When
@@ -511,7 +574,11 @@ mod tests {
                 ),
                 (
                     committed.clone(),
-                    vec![ChatMessage::system("persona"), ChatMessage::system("context"), ChatMessage::user("hi")],
+                    vec![
+                        ChatMessage::system("persona"),
+                        ChatMessage::system("context"),
+                        ChatMessage::user("hi"),
+                    ],
                     "persona",
                     vec![ChatMessage::user("hi")],
                 ),
@@ -530,7 +597,11 @@ mod tests {
         };
         for (s, messages, expected_persona, expected_replay) in rows {
             match s.plan(&messages) {
-                Plan::Restart { persona, replay, context } => {
+                Plan::Restart {
+                    persona,
+                    replay,
+                    context,
+                } => {
                     assert_eq!(persona, expected_persona);
                     assert_eq!(replay.len(), expected_replay.len());
                     for (i, m) in expected_replay.iter().enumerate() {
@@ -553,7 +624,13 @@ mod tests {
     #[test]
     fn chat_message_derives_partial_eq() {
         assert_eq!(vec![ChatMessage::user("hi")], vec![ChatMessage::user("hi")]);
-        assert_ne!(vec![ChatMessage::user("hi")], vec![ChatMessage::user("bye")]);
-        assert_ne!(vec![ChatMessage::user("hi")], vec![ChatMessage::assistant("hi")]);
+        assert_ne!(
+            vec![ChatMessage::user("hi")],
+            vec![ChatMessage::user("bye")]
+        );
+        assert_ne!(
+            vec![ChatMessage::user("hi")],
+            vec![ChatMessage::assistant("hi")]
+        );
     }
 }

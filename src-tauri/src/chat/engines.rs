@@ -10,8 +10,8 @@ use super::ChatService;
 use crate::settings;
 use futures::StreamExt;
 use komorebi_cloud::{
-    outbound, render, split, AgentSession, CloudError, OpenRouterClient, Plan, Session,
-    SessionConfig, StreamEvent, TokenStream,
+    outbound, render, split, AcpTurnRecord, AgentSession, CloudError, OpenRouterClient, Plan,
+    Session, SessionConfig, StreamEvent, TokenStream,
 };
 use komorebi_router::ChatMessage;
 use std::future::Future;
@@ -26,7 +26,10 @@ pub(super) enum AcpAction {
     /// The live child is still valid; send these rendered prompts in order.
     Continue(Vec<String>),
     /// A fresh child is required; spawn it with `persona`, then send these.
-    Restart { persona: String, prompts: Vec<String> },
+    Restart {
+        persona: String,
+        prompts: Vec<String>,
+    },
 }
 
 /// The app-owned inputs of the Goose child profile. Pure data, no process.
@@ -50,6 +53,17 @@ fn render_prompts(turns: &[ChatMessage], context: &[ChatMessage]) -> Vec<String>
         .iter()
         .map(|m| render(&m.content, context))
         .collect()
+}
+
+/// Build the dev record for an A3 turn. The persona is installed on the
+/// session once, so the wire prompt never includes its text; only the leading
+/// system roles are reported to reviewers. `final_prompt` is the exact string
+/// handed to the agent, which a replay can render differently from the
+/// first-turn text the shared renderer would produce.
+fn acp_turn_record(messages: &[ChatMessage], final_prompt: &str) -> AcpTurnRecord {
+    let mut record = AcpTurnRecord::from_messages(messages, false);
+    record.session_prompt_text = final_prompt.to_string();
+    record
 }
 
 /// The decision for one turn, with no process attached. `live` is the
@@ -251,6 +265,7 @@ pub(super) async fn stream_acp(
     if prompts.is_empty() {
         return Ok(String::new());
     }
+    let final_prompt = prompts.last().expect("a non-empty turn has a final prompt");
 
     let live = slot.as_mut().expect("a session exists after the plan");
     let session = &live.session;
@@ -280,6 +295,9 @@ pub(super) async fn stream_acp(
     if service.cancel.load(Ordering::SeqCst) {
         return Ok(String::new());
     }
+    // Only a completed turn is worth reviewing: a failure returned above and
+    // cancellation returned here both leave the record absent.
+    super::turn_log::record_acp(id, &acp_turn_record(messages, final_prompt));
     live.decisions.commit(messages);
     Ok(text)
 }
@@ -411,16 +429,24 @@ pub(super) async fn stream_local(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use komorebi_cloud::CloudError;
     use komorebi_cloud::Session;
     use komorebi_router::ChatMessage;
     use serde_json::json;
     use std::collections::BTreeMap;
-    use std::path::PathBuf;
-    use komorebi_cloud::CloudError;
     use std::future::Ready;
+    use std::path::PathBuf;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
 
+    const WINDOW_LINE: &str = "- window context: available source=harness-2 at=1900 app=org.example.Viewer x=200 y=300 w=640 h=480 state=background";
+
+    /// Given a committed reused ACP session and a later turn carrying fresh
+    ///   context, leading systems, history and a late system tool result
+    /// When `acp_plan` is called for that turn
+    /// Then it continues the session with only the final rendered prompt,
+    ///   excluding persona, replayed history and the late system message
+    ///
     /// Given a conversation with a leading persona, volatile system context,
     /// assistant replies and a mid-history system tool result, and given a
     /// recorded live `(command, Session)`; when `acp_plan` is called for a
@@ -560,6 +586,32 @@ mod tests {
                 panic!("a turn with no user prompts must not start a child")
             }
         }
+
+        // R3 row: a reused session with a late system tool result sends only
+        // the final user turn, rendered with fresh leading context.
+        let first_turn = vec![
+            ChatMessage::system("persona"),
+            ChatMessage::system("context"),
+            ChatMessage::system(WINDOW_LINE),
+            ChatMessage::user("hi"),
+            ChatMessage::assistant("hello"),
+            ChatMessage::system("tool result"),
+        ];
+        let reused_messages = vec![
+            ChatMessage::system("persona"),
+            ChatMessage::system("context"),
+            ChatMessage::system(WINDOW_LINE),
+            ChatMessage::user("hi"),
+            ChatMessage::assistant("hello"),
+            ChatMessage::system("tool result"),
+            ChatMessage::user("again"),
+        ];
+        let mut reused = Session::new("persona");
+        reused.commit(&first_turn);
+        assert_eq!(
+            acp_plan(&reused_messages, cmd, Some((cmd, &reused))),
+            AcpAction::Continue(vec![format!("context\n\n{WINDOW_LINE}\n\nagain")])
+        );
     }
 
     /// Given an `AgentProfile` carrying the measured Goose command profile;
@@ -590,8 +642,14 @@ mod tests {
             BTreeMap::from([
                 ("GOOSE_PROVIDER".to_string(), "openai".to_string()),
                 ("GOOSE_MODEL".to_string(), "local".to_string()),
-                ("OPENAI_HOST".to_string(), "http://127.0.0.1:8080".to_string()),
-                ("OPENAI_BASE_PATH".to_string(), "v1/chat/completions".to_string()),
+                (
+                    "OPENAI_HOST".to_string(),
+                    "http://127.0.0.1:8080".to_string()
+                ),
+                (
+                    "OPENAI_BASE_PATH".to_string(),
+                    "v1/chat/completions".to_string()
+                ),
                 ("OPENAI_API_KEY".to_string(), "local".to_string()),
                 ("GOOSE_DISABLE_KEYRING".to_string(), "1".to_string()),
                 ("GOOSE_TEMPERATURE".to_string(), "0.3".to_string()),
@@ -612,7 +670,9 @@ mod tests {
                 }]
             })
         );
-        assert!(cfg.meta["enabledExtensions"][0]["server"].get("type").is_none());
+        assert!(cfg.meta["enabledExtensions"][0]["server"]
+            .get("type")
+            .is_none());
         assert!(!cfg.meta.to_string().contains("stdio"));
 
         let same = profile.clone();
@@ -686,11 +746,9 @@ mod tests {
                     .next()
                     .unwrap_or_else(|| panic!("unexpected start of prompt {prompt:?}"));
                 let stream: TokenStream = match flip_once.lock().unwrap().take() {
-                    Some(flag) => Box::pin(
-                        futures::stream::iter(script).inspect(move |_event| {
-                            flag.store(true, Ordering::SeqCst);
-                        }),
-                    ),
+                    Some(flag) => Box::pin(futures::stream::iter(script).inspect(move |_event| {
+                        flag.store(true, Ordering::SeqCst);
+                    })),
                     None => stream_from(script),
                 };
                 std::future::ready(Ok::<TokenStream, CloudError>(stream))
@@ -714,6 +772,16 @@ mod tests {
         }
     }
 
+    /// Given a replay prompt followed by the exact reused-session final prompt,
+    ///   and a cancel flag that flips while the final stream produces its
+    ///   first token
+    /// When delivery runs
+    /// Then cancellation is not an error, the pre-flip token is still emitted,
+    ///   later tokens are dropped, replay tokens never leak, and both prompts
+    ///   were started in order
+    /// Retained: replay errors still fail delivery and only final tokens reach
+    ///   the bubble.
+    ///
     /// Delivery gate for the A3 F1 finding. Given an ordered prompt list and
     /// scripted in-memory streams, when `deliver_prompts` runs with a recorded
     /// `start`, a scripted cancel flag and a recording `emit`, then:
@@ -777,6 +845,14 @@ mod tests {
     ///   and `emit` saw ["s1", "s2"] (cancellation on that same single stream
     ///   is row R5). Mutation killed: treating index 0 as replay, which emits
     ///   nothing and returns Ok(""). OLD: A3 passes. NEW: must not regress.
+    ///
+    /// R7 — Given prompts ["replay", REUSED_PROMPT] and a cancel flag that
+    ///   flips as the final stream's first token is emitted; when delivery
+    ///   runs; then it returns Ok(""), both prompts were started in order,
+    ///   and `emit` saw exactly [""] — the pre-flip token survives, the
+    ///   replay token is still silent, and no later token is emitted.
+    ///   Mutation killed: ignoring cancel on the final stream, an entry-only
+    ///   check, or turning cancel into an error.
     #[tokio::test]
     async fn deliver_prompts_replay_errors_cancellation_and_final_text() {
         // R1 — replay stream error stops the turn.
@@ -861,10 +937,7 @@ mod tests {
                     Ok(StreamEvent::Token("r1-b".into())),
                     Ok(StreamEvent::Done),
                 ],
-                vec![
-                    Ok(StreamEvent::Token("r2-a".into())),
-                    Ok(StreamEvent::Done),
-                ],
+                vec![Ok(StreamEvent::Token("r2-a".into())), Ok(StreamEvent::Done)],
                 vec![
                     Ok(StreamEvent::Token("f-a".into())),
                     Ok(StreamEvent::Token("f-b".into())),
@@ -878,10 +951,7 @@ mod tests {
                 "f-af-b".to_string()
             );
             assert_eq!(rec.started(), prompts);
-            assert_eq!(
-                rec.emitted(),
-                vec!["f-a".to_string(), "f-b".to_string()]
-            );
+            assert_eq!(rec.emitted(), vec!["f-a".to_string(), "f-b".to_string()]);
         }
 
         // R4 — final stream error: partial text emitted, not returned.
@@ -967,9 +1037,54 @@ mod tests {
                 "s1s2".to_string()
             );
             assert_eq!(rec.started(), vec!["only".to_string()]);
+            assert_eq!(rec.emitted(), vec!["s1".to_string(), "s2".to_string()]);
+        }
+
+        // R7 — cancellation on the final reused-session prompt.
+        {
+            let rec = DeliveryRecorder::default();
+            let final_prompt = format!("context\n\n{WINDOW_LINE}\n\nagain");
+            let prompts = vec!["replay".to_string(), final_prompt.clone()];
+            let flag = Arc::new(AtomicBool::new(false));
+            let start = rec.start(vec![
+                vec![
+                    Ok(StreamEvent::Token("replay leaked".into())),
+                    Ok(StreamEvent::Done),
+                ],
+                vec![
+                    Ok(StreamEvent::Token("".into())),
+                    Ok(StreamEvent::Token("dropped".into())),
+                    Ok(StreamEvent::Token("never".into())),
+                    Ok(StreamEvent::Done),
+                ],
+            ]);
+            let cancelled = {
+                let flag = flag.clone();
+                move || flag.load(Ordering::SeqCst)
+            };
+            let emit = rec.emit_then_flip(flag.clone());
+            let result = deliver_prompts(start, &prompts, cancelled, emit).await;
+            assert_eq!(
+                result.expect("cancellation is not an error"),
+                "".to_string()
+            );
+            assert_eq!(rec.started(), prompts);
             assert_eq!(
                 rec.emitted(),
-                vec!["s1".to_string(), "s2".to_string()]
+                vec!["".to_string()],
+                "the token emitted before the flip must remain emitted"
+            );
+            assert!(
+                !rec.emitted().iter().any(|t| t == "replay leaked"),
+                "no replay token may reach emit"
+            );
+            assert!(
+                !rec.emitted().iter().any(|t| t == "dropped"),
+                "no token may be emitted after cancellation"
+            );
+            assert!(
+                flag.load(Ordering::SeqCst),
+                "fixture must flip cancellation during the final stream"
             );
         }
     }

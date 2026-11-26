@@ -38,7 +38,10 @@ fn g3_session_config(persona: &str, cwd: PathBuf, mcp: &Path, host: &str) -> Ses
             ("GOOSE_DISABLE_SKILLS".to_string(), "1".to_string()),
             ("GOOSE_DISABLE_KEYRING".to_string(), "1".to_string()),
             ("OPENAI_HOST".to_string(), host.to_string()),
-            ("OPENAI_BASE_PATH".to_string(), "v1/chat/completions".to_string()),
+            (
+                "OPENAI_BASE_PATH".to_string(),
+                "v1/chat/completions".to_string(),
+            ),
             ("OPENAI_API_KEY".to_string(), "local".to_string()),
         ]),
         persona: persona.to_string(),
@@ -94,7 +97,11 @@ async fn measure_turn(
 
 /// The 2 s target is strict: exactly 2 s is a MISS, and a MISS only prints.
 fn g3_verdict(first: Duration, target: Duration) -> &'static str {
-    if first < target { "PASS" } else { "MISS" }
+    if first < target {
+        "PASS"
+    } else {
+        "MISS"
+    }
 }
 
 /// G3 recording gate (dark by default).

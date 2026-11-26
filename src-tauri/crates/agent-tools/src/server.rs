@@ -65,10 +65,7 @@ pub fn handle(line: &str) -> Option<String> {
         Ok(v) => v,
         Err(_) => return Some(error(&Value::Null, -32700, "parse error")),
     };
-    let id = match msg.get("id") {
-        Some(id) => id,
-        None => return None, // notification
-    };
+    let id = msg.get("id")?; // notification
     let method = match msg.get("method").and_then(Value::as_str) {
         Some(m) => m,
         None => return Some(error(id, -32700, "invalid request")),
@@ -113,7 +110,9 @@ mod tests {
 
     #[test]
     fn initialize_keeps_protocol_version() {
-        let r = reply(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"probe-v9"}}"#);
+        let r = reply(
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"probe-v9"}}"#,
+        );
         assert_eq!(r["result"]["protocolVersion"], "probe-v9");
         assert_eq!(r["result"]["serverInfo"]["name"], "komorebi-agent-tools");
         assert!(r["result"]["capabilities"]["tools"].is_object());
@@ -132,12 +131,18 @@ mod tests {
     fn unknown_tool_is_a_result_error() {
         let r = reply(r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"nope"}}"#);
         assert_eq!(r["result"]["isError"], true);
-        assert!(r["result"]["content"][0]["text"].as_str().unwrap().contains("unknown tool"));
+        assert!(r["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("unknown tool"));
     }
 
     #[test]
     fn notifications_are_silent() {
-        assert_eq!(handle(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#), None);
+        assert_eq!(
+            handle(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#),
+            None
+        );
     }
 
     #[test]

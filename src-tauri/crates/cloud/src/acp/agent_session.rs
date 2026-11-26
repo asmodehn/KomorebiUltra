@@ -117,11 +117,7 @@ impl AgentSession {
         if config.meta.is_object() {
             params["_meta"] = config.meta.clone();
         }
-        super::write_msg(
-            &mut stdin,
-            &super::request(new_id, "session/new", params),
-        )
-        .await?;
+        super::write_msg(&mut stdin, &super::request(new_id, "session/new", params)).await?;
         let reply = wait_reply(&mut stdin, &mut lines, new_id).await?;
         let session_id = reply["result"]["sessionId"]
             .as_str()
@@ -306,11 +302,14 @@ async fn run_session(
 }
 
 #[cfg(test)]
+// Process-wide env fixtures are serialized by a std mutex across these async
+// tests; the lock is confined to the fixture and never held in production.
+#[allow(clippy::await_holding_lock)]
 mod tests {
     use super::*;
     use crate::{CloudError, StreamEvent, TokenStream};
     use futures::StreamExt;
-    use komorebi_router::ChatMessage;
+    use komorebi_router::{ChatMessage, Role};
     use serde_json::{json, Value};
     use std::collections::BTreeMap;
     use std::ffi::OsString;
@@ -319,17 +318,21 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+    const WINDOW_LINE: &str = "- window context: available source=harness-2 at=1900 app=org.example.Viewer x=200 y=300 w=640 h=480 state=background";
+    const REUSED_PROMPT: &str = "context\n\n- window context: available source=harness-2 at=1900 app=org.example.Viewer x=200 y=300 w=640 h=480 state=background\n\nagain";
+
     struct Scratch {
         root: PathBuf,
     }
 
     impl Scratch {
         fn new(name: &str) -> Self {
-            let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-            let root = std::env::temp_dir().join(format!(
-                "komorebi-a2-{}-{name}-{nanos}",
-                std::process::id()
-            ));
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let root = std::env::temp_dir()
+                .join(format!("komorebi-a2-{}-{name}-{nanos}", std::process::id()));
             fs::create_dir_all(&root).unwrap();
             Self { root }
         }
@@ -343,7 +346,10 @@ mod tests {
             format!("a2-{}", self.root.file_name().unwrap().to_string_lossy())
         }
         fn home_agent(&self) -> PathBuf {
-            self.root.join("home").join(".local/bin").join("a2-home-agent")
+            self.root
+                .join("home")
+                .join(".local/bin")
+                .join("a2-home-agent")
         }
     }
 
@@ -427,7 +433,11 @@ mod tests {
     /// answer is mocked.
     fn write_wrapper(s: &Scratch, opts: WrapperOpts) -> PathBuf {
         let path = s.root.join("agent.py");
-        fs::copy(fixture_dir().join("fake-acp.py"), s.root.join("fake_acp.py")).unwrap();
+        fs::copy(
+            fixture_dir().join("fake-acp.py"),
+            s.root.join("fake_acp.py"),
+        )
+        .unwrap();
         let mut py = format!(
             "import os, sys\nsys.path.insert(0, {})\nos.environ[\"FAKE_ACP_LOG\"] = {}\nsys.argv = [sys.argv[0]] + sys.argv[2:]\n",
             py_str(&s.root.display().to_string()),
@@ -463,7 +473,8 @@ fake_acp.update = update
 "#);
         }
         if opts.non_goose {
-            py.push_str(r#"
+            py.push_str(
+                r#"
 import fake_acp
 _orig_handle = fake_acp.handle
 def handle(msg):
@@ -471,7 +482,8 @@ def handle(msg):
         return True
     return _orig_handle(msg)
 fake_acp.handle = handle
-"#);
+"#,
+            );
         }
         py.push_str("import fake_acp\nfake_acp.main()\n");
         fs::write(&path, py).unwrap();
@@ -482,7 +494,13 @@ fake_acp.handle = handle
         format!("python3   {}   \t{}", wrapper.display(), s.marker())
     }
 
-    fn config(s: &Scratch, reply: &str, chunks: usize, persona: &str, meta: Value) -> SessionConfig {
+    fn config(
+        s: &Scratch,
+        reply: &str,
+        chunks: usize,
+        persona: &str,
+        meta: Value,
+    ) -> SessionConfig {
         SessionConfig {
             cwd: s.cwd(),
             env: BTreeMap::from([
@@ -567,9 +585,7 @@ fake_acp.handle = handle
             .iter()
             .filter(|e| e["direction"].as_str() == Some("out"))
             .filter(|e| e["msg"]["method"].as_str() == Some("session/update"))
-            .filter(|e| {
-                e["msg"]["params"]["update"]["sessionUpdate"] == "agent_message_chunk"
-            })
+            .filter(|e| e["msg"]["params"]["update"]["sessionUpdate"] == "agent_message_chunk")
             .filter_map(|e| {
                 e["msg"]["params"]["update"]["content"]["text"]
                     .as_str()
@@ -586,7 +602,12 @@ fake_acp.handle = handle
         fs::read_dir("/proc")
             .map(|rd| {
                 rd.flatten()
-                    .filter(|e| e.file_name().to_string_lossy().chars().all(|c| c.is_ascii_digit()))
+                    .filter(|e| {
+                        e.file_name()
+                            .to_string_lossy()
+                            .chars()
+                            .all(|c| c.is_ascii_digit())
+                    })
                     .filter(|e| {
                         String::from_utf8_lossy(
                             &fs::read(e.path().join("cmdline")).unwrap_or_default(),
@@ -622,132 +643,136 @@ fake_acp.handle = handle
             })
             .collect()
     }
-/// Given a bare command line with repeated whitespace, a config whose cwd is
-/// absent, a child env key FAKE_ACP_REPLY, and two same-named wrappers on PATH
-/// and in ~/.local/bin; when spawn runs, a turn runs, empty/missing commands
-/// are passed to spawn, and the same bare name is spawned again; then one child
-/// runs in the configured cwd (proved by child-cwd.txt), cwd() exposes it, the
-/// shared resolver keeps splitting/error/fallback and PATH precedence, config
-/// env reaches the child, and the PATH wrapper's distinct reply is observed.
-/// Retained: upstream resolver contract.
-#[tokio::test]
-async fn spawn_creates_cwd_and_runs_one_child_from_shared_resolver() {
-    let _guard = crate::acp::TEST_ENV_LOCK.lock().unwrap(); // cargo test is parallel
-    let _env = EnvGuard::capture();
-    let s = Scratch::new("spawn");
-    assert!(!s.cwd().exists());
-    let wrapper = write_wrapper(&s, WrapperOpts::default());
-    let cmd = command_line(&s, &wrapper);
+    /// Given a bare command line with repeated whitespace, a config whose cwd is
+    /// absent, a child env key FAKE_ACP_REPLY, and two same-named wrappers on PATH
+    /// and in ~/.local/bin; when spawn runs, a turn runs, empty/missing commands
+    /// are passed to spawn, and the same bare name is spawned again; then one child
+    /// runs in the configured cwd (proved by child-cwd.txt), cwd() exposes it, the
+    /// shared resolver keeps splitting/error/fallback and PATH precedence, config
+    /// env reaches the child, and the PATH wrapper's distinct reply is observed.
+    /// Retained: upstream resolver contract.
+    #[tokio::test]
+    async fn spawn_creates_cwd_and_runs_one_child_from_shared_resolver() {
+        let _guard = crate::acp::TEST_ENV_LOCK.lock().unwrap(); // cargo test is parallel
+        let _env = EnvGuard::capture();
+        let s = Scratch::new("spawn");
+        assert!(!s.cwd().exists());
+        let wrapper = write_wrapper(&s, WrapperOpts::default());
+        let cmd = command_line(&s, &wrapper);
 
-    let session = AgentSession::spawn(
-        &cmd,
-        config(&s, "env reached child", 2, "", json!({})),
-    )
-    .await
-    .unwrap();
+        let session = AgentSession::spawn(&cmd, config(&s, "env reached child", 2, "", json!({})))
+            .await
+            .unwrap();
 
-    assert!(s.cwd().is_dir());
-    assert_eq!(session.cwd(), s.cwd().as_path());
-    let cwd_evidence = s.cwd().join("child-cwd.txt");
-    assert!(cwd_evidence.is_file(), "child must record its real cwd");
-    assert_eq!(
-        fs::read_to_string(&cwd_evidence).unwrap().trim_end_matches('\n'),
-        s.cwd().to_string_lossy().as_ref()
-    );
-    wait_for_proc(&s.marker(), 1).await;
+        assert!(s.cwd().is_dir());
+        assert_eq!(session.cwd(), s.cwd().as_path());
+        let cwd_evidence = s.cwd().join("child-cwd.txt");
+        assert!(cwd_evidence.is_file(), "child must record its real cwd");
+        assert_eq!(
+            fs::read_to_string(&cwd_evidence)
+                .unwrap()
+                .trim_end_matches('\n'),
+            s.cwd().to_string_lossy().as_ref()
+        );
+        wait_for_proc(&s.marker(), 1).await;
 
-    let events = collect(session.turn("first").await.unwrap()).await;
-    assert_eq!(token_texts(&events).join(""), "env reached child");
-    assert!(matches!(events.last(), Some(Ok(StreamEvent::Done))));
-    wait_for_proc(&s.marker(), 1).await; // still exactly one child after a turn
+        let events = collect(session.turn("first").await.unwrap()).await;
+        assert_eq!(token_texts(&events).join(""), "env reached child");
+        assert!(matches!(events.last(), Some(Ok(StreamEvent::Done))));
+        wait_for_proc(&s.marker(), 1).await; // still exactly one child after a turn
 
-    let err = match AgentSession::spawn("   ", config(&s, "", 1, "", json!({}))).await {
-        Ok(_) => panic!("empty command must fail"),
-        Err(e) => e,
-    };
-    assert_eq!(err.to_string(), "acp agent: agent command is empty");
+        let err = match AgentSession::spawn("   ", config(&s, "", 1, "", json!({}))).await {
+            Ok(_) => panic!("empty command must fail"),
+            Err(e) => e,
+        };
+        assert_eq!(err.to_string(), "acp agent: agent command is empty");
 
-    let err = match AgentSession::spawn(
-        "a2-no-such-agent-a2",
-        config(&s, "", 1, "", json!({})),
-    )
-    .await
-    {
-        Ok(_) => panic!("missing command must fail"),
-        Err(e) => e,
-    };
-    assert_eq!(
-        err.to_string(),
-        "acp agent: `a2-no-such-agent-a2` not found on PATH or in ~/.local/bin"
-    );
+        let err = match AgentSession::spawn("a2-no-such-agent-a2", config(&s, "", 1, "", json!({})))
+            .await
+        {
+            Ok(_) => panic!("missing command must fail"),
+            Err(e) => e,
+        };
+        assert_eq!(
+            err.to_string(),
+            "acp agent: `a2-no-such-agent-a2` not found on PATH or in ~/.local/bin"
+        );
 
-    // ~/.local/bin fallback, under the lock and EnvGuard taken at test start.
-    let home = s.root.join("home");
-    let empty_path = s.root.join("empty-path");
-    fs::create_dir_all(&empty_path).unwrap();
-    fs::create_dir_all(s.home_agent().parent().unwrap()).unwrap();
-    fs::copy(fixture_dir().join("fake-acp.py"), s.root.join("fake_acp.py")).unwrap();
-    let py = format!(
+        // ~/.local/bin fallback, under the lock and EnvGuard taken at test start.
+        let home = s.root.join("home");
+        let empty_path = s.root.join("empty-path");
+        fs::create_dir_all(&empty_path).unwrap();
+        fs::create_dir_all(s.home_agent().parent().unwrap()).unwrap();
+        fs::copy(
+            fixture_dir().join("fake-acp.py"),
+            s.root.join("fake_acp.py"),
+        )
+        .unwrap();
+        let py = format!(
         "#!/usr/bin/python3\nimport os, sys\nsys.path.insert(0, {})\nos.environ[\"FAKE_ACP_LOG\"] = {}\nopen(\"child-cwd.txt\", \"w\").write(os.getcwd() + \"\\n\")\nimport fake_acp\nfake_acp.main()\n",
         py_str(&s.root.display().to_string()),
         py_str(&s.log().display().to_string()),
     );
-    let home_script = s.root.join("home_agent.py");
-    fs::write(&home_script, &py).unwrap();
-    fs::copy(&home_script, s.home_agent()).unwrap();
-    fs::set_permissions(s.home_agent(), fs::Permissions::from_mode(0o755)).unwrap();
-    std::env::set_var("PATH", &empty_path);
-    std::env::set_var("HOME", &home);
+        let home_script = s.root.join("home_agent.py");
+        fs::write(&home_script, &py).unwrap();
+        fs::copy(&home_script, s.home_agent()).unwrap();
+        fs::set_permissions(s.home_agent(), fs::Permissions::from_mode(0o755)).unwrap();
+        std::env::set_var("PATH", &empty_path);
+        std::env::set_var("HOME", &home);
 
-    let home_session = match AgentSession::spawn(
-        &format!("a2-home-agent  {}", s.marker()),
-        config(&s, "home bin reply", 2, "", json!({})),
-    )
-    .await
-    {
-        Ok(v) => v,
-        Err(e) => panic!("bare name must resolve in ~/.local/bin: {e}"),
-    };
-    let events = collect(home_session.turn("go").await.unwrap()).await;
-    assert_eq!(token_texts(&events).join(""), "home bin reply");
+        let home_session = match AgentSession::spawn(
+            &format!("a2-home-agent  {}", s.marker()),
+            config(&s, "home bin reply", 2, "", json!({})),
+        )
+        .await
+        {
+            Ok(v) => v,
+            Err(e) => panic!("bare name must resolve in ~/.local/bin: {e}"),
+        };
+        let events = collect(home_session.turn("go").await.unwrap()).await;
+        assert_eq!(token_texts(&events).join(""), "home bin reply");
 
-    // Same-name precedence row: PATH must win over ~/.local/bin. Both
-    // wrappers are private temp scripts that override FAKE_ACP_REPLY with a
-    // distinct literal, so the observed reply names the copy that ran.
-    let order_path = s.root.join("order-path");
-    let order_home = s.root.join("order-home");
-    let order_path_script = order_path.join("a2-order-agent");
-    let order_home_script = order_home.join(".local/bin").join("a2-order-agent");
-    fs::create_dir_all(&order_path).unwrap();
-    fs::create_dir_all(order_home_script.parent().unwrap()).unwrap();
-    fs::copy(fixture_dir().join("fake-acp.py"), s.root.join("fake_acp.py")).unwrap();
-    assert_ne!(order_path_script, order_home_script);
-    let wrapper_py = |reply: &str| -> String {
-        format!(
+        // Same-name precedence row: PATH must win over ~/.local/bin. Both
+        // wrappers are private temp scripts that override FAKE_ACP_REPLY with a
+        // distinct literal, so the observed reply names the copy that ran.
+        let order_path = s.root.join("order-path");
+        let order_home = s.root.join("order-home");
+        let order_path_script = order_path.join("a2-order-agent");
+        let order_home_script = order_home.join(".local/bin").join("a2-order-agent");
+        fs::create_dir_all(&order_path).unwrap();
+        fs::create_dir_all(order_home_script.parent().unwrap()).unwrap();
+        fs::copy(
+            fixture_dir().join("fake-acp.py"),
+            s.root.join("fake_acp.py"),
+        )
+        .unwrap();
+        assert_ne!(order_path_script, order_home_script);
+        let wrapper_py = |reply: &str| -> String {
+            format!(
             "#!/usr/bin/python3\nimport os, sys\nsys.path.insert(0, {})\nos.environ[\"FAKE_ACP_LOG\"] = {}\nos.environ[\"FAKE_ACP_REPLY\"] = {}\nsys.argv = [sys.argv[0]] + sys.argv[2:]\nopen(\"child-cwd.txt\", \"w\").write(os.getcwd() + \"\\n\")\nimport fake_acp\nfake_acp.main()\n",
             py_str(&s.root.display().to_string()),
             py_str(&s.log().display().to_string()),
             py_str(reply),
         )
-    };
-    fs::write(&order_path_script, wrapper_py("PATH copy reply")).unwrap();
-    fs::write(&order_home_script, wrapper_py("HOME copy reply")).unwrap();
-    fs::set_permissions(&order_path_script, fs::Permissions::from_mode(0o755)).unwrap();
-    fs::set_permissions(&order_home_script, fs::Permissions::from_mode(0o755)).unwrap();
-    std::env::set_var("PATH", &order_path);
-    std::env::set_var("HOME", &order_home);
+        };
+        fs::write(&order_path_script, wrapper_py("PATH copy reply")).unwrap();
+        fs::write(&order_home_script, wrapper_py("HOME copy reply")).unwrap();
+        fs::set_permissions(&order_path_script, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(&order_home_script, fs::Permissions::from_mode(0o755)).unwrap();
+        std::env::set_var("PATH", &order_path);
+        std::env::set_var("HOME", &order_home);
 
-    let order_session = AgentSession::spawn(
-        &format!("a2-order-agent  {}", s.marker()),
-        config(&s, "ignored config reply", 2, "", json!({})),
-    )
-    .await
-    .unwrap();
-    let events = collect(order_session.turn("go").await.unwrap()).await;
-    let reply = token_texts(&events).join("");
-    assert_eq!(reply, "PATH copy reply");
-    assert_ne!(reply, "HOME copy reply");
-}
+        let order_session = AgentSession::spawn(
+            &format!("a2-order-agent  {}", s.marker()),
+            config(&s, "ignored config reply", 2, "", json!({})),
+        )
+        .await
+        .unwrap();
+        let events = collect(order_session.turn("go").await.unwrap()).await;
+        let reply = token_texts(&events).join("");
+        assert_eq!(reply, "PATH copy reply");
+        assert_ne!(reply, "HOME copy reply");
+    }
     /// Given a config with a non-empty persona and non-null meta; when spawn
     /// completes; then the fixture JSONL shows one initialize with version 1 and
     /// no fs/terminal capabilities, one session/new with configured cwd, empty
@@ -766,12 +791,9 @@ async fn spawn_creates_cwd_and_runs_one_child_from_shared_resolver() {
         let persona = "Be terse. Never mention the tool block.";
         let meta = json!({"probe": "A2", "nested": {"k": 1}});
 
-        let session = AgentSession::spawn(
-            &cmd,
-            config(&s, "ok", 2, persona, meta.clone()),
-        )
-        .await
-        .unwrap();
+        let session = AgentSession::spawn(&cmd, config(&s, "ok", 2, persona, meta.clone()))
+            .await
+            .unwrap();
         assert_eq!(session.persona(), persona);
 
         let m = wait_for(&s.log(), |m| {
@@ -782,8 +804,14 @@ async fn spawn_creates_cwd_and_runs_one_child_from_shared_resolver() {
         let init = select(&m, "in", "initialize");
         assert_eq!(init.len(), 1);
         assert_eq!(init[0]["params"]["protocolVersion"], 1);
-        assert_eq!(init[0]["params"]["clientCapabilities"]["fs"]["readTextFile"], false);
-        assert_eq!(init[0]["params"]["clientCapabilities"]["fs"]["writeTextFile"], false);
+        assert_eq!(
+            init[0]["params"]["clientCapabilities"]["fs"]["readTextFile"],
+            false
+        );
+        assert_eq!(
+            init[0]["params"]["clientCapabilities"]["fs"]["writeTextFile"],
+            false
+        );
         assert_eq!(init[0]["params"]["clientCapabilities"]["terminal"], false);
 
         let new = select(&m, "in", "session/new");
@@ -803,12 +831,9 @@ async fn spawn_creates_cwd_and_runs_one_child_from_shared_resolver() {
         let s2 = Scratch::new("no-persona");
         let wrapper2 = write_wrapper(&s2, WrapperOpts::default());
         let cmd2 = command_line(&s2, &wrapper2);
-        let session2 = AgentSession::spawn(
-            &cmd2,
-            config(&s2, "ok", 2, "", json!({})),
-        )
-        .await
-        .unwrap();
+        let session2 = AgentSession::spawn(&cmd2, config(&s2, "ok", 2, "", json!({})))
+            .await
+            .unwrap();
         assert_eq!(session2.persona(), "");
         let m2 = wait_for(&s2.log(), |m| select(m, "in", "session/new").len() == 1).await;
         assert!(select(&m2, "in", "_goose/unstable/session/system-prompt/set").is_empty());
@@ -847,7 +872,10 @@ async fn spawn_creates_cwd_and_runs_one_child_from_shared_resolver() {
             let cmd3 = command_line(&s3, &wrapper3);
 
             let mcp_command = "/usr/bin/python3".to_string();
-            let mcp_args = vec!["/srv/komorebi-agent-tools".to_string(), "--quiet".to_string()];
+            let mcp_args = vec![
+                "/srv/komorebi-agent-tools".to_string(),
+                "--quiet".to_string(),
+            ];
             let meta3 = json!({
                 "enabledExtensions": [{
                     "type": "mcp",
@@ -862,8 +890,14 @@ async fn spawn_creates_cwd_and_runs_one_child_from_shared_resolver() {
             let mut env = BTreeMap::from([
                 ("GOOSE_PROVIDER".to_string(), "openai".to_string()),
                 ("GOOSE_MODEL".to_string(), "local".to_string()),
-                ("OPENAI_HOST".to_string(), "http://127.0.0.1:8080".to_string()),
-                ("OPENAI_BASE_PATH".to_string(), "v1/chat/completions".to_string()),
+                (
+                    "OPENAI_HOST".to_string(),
+                    "http://127.0.0.1:8080".to_string(),
+                ),
+                (
+                    "OPENAI_BASE_PATH".to_string(),
+                    "v1/chat/completions".to_string(),
+                ),
                 ("OPENAI_API_KEY".to_string(), "local".to_string()),
                 ("GOOSE_DISABLE_KEYRING".to_string(), "1".to_string()),
                 ("GOOSE_TEMPERATURE".to_string(), "0.3".to_string()),
@@ -886,8 +920,14 @@ async fn spawn_creates_cwd_and_runs_one_child_from_shared_resolver() {
             let want_env = BTreeMap::from([
                 ("GOOSE_PROVIDER".to_string(), "openai".to_string()),
                 ("GOOSE_MODEL".to_string(), "local".to_string()),
-                ("OPENAI_HOST".to_string(), "http://127.0.0.1:8080".to_string()),
-                ("OPENAI_BASE_PATH".to_string(), "v1/chat/completions".to_string()),
+                (
+                    "OPENAI_HOST".to_string(),
+                    "http://127.0.0.1:8080".to_string(),
+                ),
+                (
+                    "OPENAI_BASE_PATH".to_string(),
+                    "v1/chat/completions".to_string(),
+                ),
                 ("OPENAI_API_KEY".to_string(), "local".to_string()),
                 ("GOOSE_DISABLE_KEYRING".to_string(), "1".to_string()),
                 ("GOOSE_TEMPERATURE".to_string(), "0.3".to_string()),
@@ -900,305 +940,350 @@ async fn spawn_creates_cwd_and_runs_one_child_from_shared_resolver() {
                     && select(m, "in", "_goose/unstable/session/system-prompt/set").len() == 1
             })
             .await;
-            assert_eq!(select(&m3, "in", "session/new")[0]["params"]["_meta"], meta3);
+            assert_eq!(
+                select(&m3, "in", "session/new")[0]["params"]["_meta"],
+                meta3
+            );
         }
     }
 
-/// Given one spawned session; when two turns are drained; then each stream
-/// yields the fixture's chunk texts in emitted order and one Done, and the
-/// JSONL has one initialize/session/new/override and two prompts on the same
-/// sessionId with the input texts. Retained: no replay and protocol-only stdout.
-#[tokio::test]
-async fn second_turn_reuses_session_and_streams_tokens_in_order() {
-    let _guard = crate::acp::TEST_ENV_LOCK.lock().unwrap(); // cargo test is parallel
-    let _env = EnvGuard::capture();
-    let s = Scratch::new("two-turns");
-    let wrapper = write_wrapper(&s, WrapperOpts::default());
-    let cmd = command_line(&s, &wrapper);
-    let session = AgentSession::spawn(
-        &cmd,
-        config(&s, "alpha bravo charlie", 3, "persona", json!({})),
-    )
-    .await
-    .unwrap();
+    /// Given one spawned session; when two turns are drained; then each stream
+    /// yields the fixture's chunk texts in emitted order and one Done, and the
+    /// JSONL has one initialize/session/new/override and two prompts on the same
+    /// sessionId with the input texts. Retained: no replay and protocol-only stdout.
+    #[tokio::test]
+    async fn second_turn_reuses_session_and_streams_tokens_in_order() {
+        let _guard = crate::acp::TEST_ENV_LOCK.lock().unwrap(); // cargo test is parallel
+        let _env = EnvGuard::capture();
+        let s = Scratch::new("two-turns");
+        let wrapper = write_wrapper(&s, WrapperOpts::default());
+        let cmd = command_line(&s, &wrapper);
+        let session = AgentSession::spawn(
+            &cmd,
+            config(&s, "alpha bravo charlie", 3, "persona", json!({})),
+        )
+        .await
+        .unwrap();
 
-    let first = collect(session.turn("first prompt").await.unwrap()).await;
-    let m = wait_for(&s.log(), |m| prompt_indices(m).len() == 1).await;
-    let p = prompt_indices(&m);
-    assert_eq!(updates_between(&m, p[0], m.len()), token_texts(&first));
-    assert!(matches!(first.last(), Some(Ok(StreamEvent::Done))));
+        let first = collect(session.turn("first prompt").await.unwrap()).await;
+        let m = wait_for(&s.log(), |m| prompt_indices(m).len() == 1).await;
+        let p = prompt_indices(&m);
+        assert_eq!(updates_between(&m, p[0], m.len()), token_texts(&first));
+        assert!(matches!(first.last(), Some(Ok(StreamEvent::Done))));
 
-    let second = collect(session.turn("second prompt").await.unwrap()).await;
-    let m = wait_for(&s.log(), |m| prompt_indices(m).len() == 2).await;
-    let p = prompt_indices(&m);
-    assert_eq!(updates_between(&m, p[0], p[1]), token_texts(&first));
-    assert_eq!(updates_between(&m, p[1], m.len()), token_texts(&second));
-    assert!(matches!(second.last(), Some(Ok(StreamEvent::Done))));
+        let second = collect(session.turn("second prompt").await.unwrap()).await;
+        let m = wait_for(&s.log(), |m| prompt_indices(m).len() == 2).await;
+        let p = prompt_indices(&m);
+        assert_eq!(updates_between(&m, p[0], p[1]), token_texts(&first));
+        assert_eq!(updates_between(&m, p[1], m.len()), token_texts(&second));
+        assert!(matches!(second.last(), Some(Ok(StreamEvent::Done))));
 
-    let prompts = select(&m, "in", "session/prompt");
-    assert_eq!(prompts.len(), 2);
-    assert_eq!(prompts[0]["params"]["prompt"][0]["text"], "first prompt");
-    assert_eq!(prompts[1]["params"]["prompt"][0]["text"], "second prompt");
-    let sid = session_id_from_log(&m);
-    for p in &prompts {
-        assert_eq!(p["params"]["sessionId"], sid);
+        let prompts = select(&m, "in", "session/prompt");
+        assert_eq!(prompts.len(), 2);
+        assert_eq!(prompts[0]["params"]["prompt"][0]["text"], "first prompt");
+        assert_eq!(prompts[1]["params"]["prompt"][0]["text"], "second prompt");
+        let sid = session_id_from_log(&m);
+        for p in &prompts {
+            assert_eq!(p["params"]["sessionId"], sid);
+        }
+        assert_eq!(select(&m, "in", "initialize").len(), 1);
+        assert_eq!(select(&m, "in", "session/new").len(), 1);
+        assert_eq!(
+            select(&m, "in", "_goose/unstable/session/system-prompt/set").len(),
+            1
+        );
     }
-    assert_eq!(select(&m, "in", "initialize").len(), 1);
-    assert_eq!(select(&m, "in", "session/new").len(), 1);
-    assert_eq!(
-        select(&m, "in", "_goose/unstable/session/system-prompt/set").len(),
-        1
-    );
-}
-/// Given a pending first turn; when cancel() is called once; then one
-/// session/cancel with the captured sessionId is sent, that stream ends with
-/// an error and not Done, and a later turn on the same session streams a full
-/// reply with Done without a new handshake. Retained: a plain cancel never
-/// restarts the replay-free persistent session.
-#[tokio::test]
-async fn cancel_ends_stream_with_error_and_later_turn_works_on_same_session() {
-    let _guard = crate::acp::TEST_ENV_LOCK.lock().unwrap(); // cargo test is parallel
-    let _env = EnvGuard::capture();
-    let s = Scratch::new("cancel");
-    let wrapper = write_wrapper(&s, WrapperOpts::default());
-    let cmd = command_line(&s, &wrapper);
-    let reply = "cancel keeps the session alive but ends only this turn cleanly without restarting the agent process at all";
-    let session = AgentSession::spawn(
-        &cmd,
-        config(&s, reply, 40, "persona", json!({})),
-    )
-    .await
-    .unwrap();
+    /// Given a pending first turn; when cancel() is called once; then one
+    /// session/cancel with the captured sessionId is sent, that stream ends with
+    /// an error and not Done, and a later turn on the same session streams a full
+    /// reply with Done without a new handshake. Retained: a plain cancel never
+    /// restarts the replay-free persistent session.
+    #[tokio::test]
+    async fn cancel_ends_stream_with_error_and_later_turn_works_on_same_session() {
+        let _guard = crate::acp::TEST_ENV_LOCK.lock().unwrap(); // cargo test is parallel
+        let _env = EnvGuard::capture();
+        let s = Scratch::new("cancel");
+        let wrapper = write_wrapper(&s, WrapperOpts::default());
+        let cmd = command_line(&s, &wrapper);
+        let reply = "cancel keeps the session alive but ends only this turn cleanly without restarting the agent process at all";
+        let session = AgentSession::spawn(&cmd, config(&s, reply, 40, "persona", json!({})))
+            .await
+            .unwrap();
 
-    let first = session.turn("one").await.unwrap();
-    session.cancel().await.unwrap();
-    let first_events = collect(first).await;
-    assert!(first_events.iter().any(|e| matches!(e, Err(_))));
-    assert!(matches!(first_events.last(), Some(Err(_))));
-    assert!(!first_events.iter().any(|e| matches!(e, Ok(StreamEvent::Done))));
+        let first = session.turn("one").await.unwrap();
+        session.cancel().await.unwrap();
+        let first_events = collect(first).await;
+        assert!(first_events.iter().any(|e| e.is_err()));
+        assert!(matches!(first_events.last(), Some(Err(_))));
+        assert!(!first_events
+            .iter()
+            .any(|e| matches!(e, Ok(StreamEvent::Done))));
 
-    let m = wait_for(&s.log(), |m| {
-        select(m, "in", "session/cancel").len() == 1 && prompt_indices(m).len() == 1
-    })
-    .await;
-    let cancels = select(&m, "in", "session/cancel");
-    assert_eq!(cancels.len(), 1);
-    assert_eq!(cancels[0]["params"]["sessionId"], session_id_from_log(&m));
-
-    let second = collect(session.turn("two").await.unwrap()).await;
-    assert!(matches!(second.last(), Some(Ok(StreamEvent::Done))));
-    assert_eq!(token_texts(&second).join(""), reply);
-
-    let m = wait_for(&s.log(), |m| prompt_indices(m).len() == 2).await;
-    assert_eq!(select(&m, "in", "session/cancel").len(), 1);
-    assert_eq!(select(&m, "in", "initialize").len(), 1);
-    assert_eq!(select(&m, "in", "session/new").len(), 1);
-    assert_eq!(
-        select(&m, "in", "_goose/unstable/session/system-prompt/set").len(),
-        1
-    );
-    let prompts = select(&m, "in", "session/prompt");
-    assert_eq!(prompts.len(), 2);
-    assert_eq!(prompts[1]["params"]["sessionId"], session_id_from_log(&m));
-}
-/// Given one live AgentSession; when the last handle is dropped; then the
-/// actor ends and the child disappears from /proc. Retained: upstream
-/// kill_on_drop(true) process ownership.
-#[tokio::test]
-async fn dropping_last_handle_kills_the_only_child() {
-    let _guard = crate::acp::TEST_ENV_LOCK.lock().unwrap(); // cargo test is parallel
-    let _env = EnvGuard::capture();
-    let s = Scratch::new("drop");
-    let wrapper = write_wrapper(&s, WrapperOpts::default());
-    let cmd = command_line(&s, &wrapper);
-    let session = AgentSession::spawn(
-        &cmd,
-        config(&s, "unused", 2, "", json!({})),
-    )
-    .await
-    .unwrap();
-    wait_for_proc(&s.marker(), 1).await;
-    drop(session);
-    wait_for_proc(&s.marker(), 0).await;
-}
-/// Given an agent that sends a permission request and an unknown method
-/// mid-turn and writes stderr diagnostics; when a turn is drained; then
-/// reject_once is selected, the unknown method gets -32601, and tokens equal
-/// exactly the fixture's JSONL chunk texts plus Done with no STDERR-LEAK.
-/// Retained: agent_request/answer semantics and stderr/stdout isolation.
-#[tokio::test]
-async fn agent_requests_are_answered_during_a_turn_and_stdout_stays_protocol_only() {
-    let _guard = crate::acp::TEST_ENV_LOCK.lock().unwrap(); // cargo test is parallel
-    let _env = EnvGuard::capture();
-    let s = Scratch::new("requests");
-    let wrapper = write_wrapper(
-        &s,
-        WrapperOpts {
-            requests: true,
-            noisy: true,
-            ..Default::default()
-        },
-    );
-    let cmd = command_line(&s, &wrapper);
-    let session = AgentSession::spawn(
-        &cmd,
-        config(&s, "answer without disturbance", 3, "", json!({})),
-    )
-    .await
-    .unwrap();
-    let events = collect(session.turn("go").await.unwrap()).await;
-
-    let m = wait_for(&s.log(), |m| {
-        m.iter().any(|e| {
-            e["direction"].as_str() == Some("in") && e["msg"]["id"] == 9101
-        }) && m.iter().any(|e| {
-            e["direction"].as_str() == Some("in") && e["msg"]["id"] == 9102
+        let m = wait_for(&s.log(), |m| {
+            select(m, "in", "session/cancel").len() == 1 && prompt_indices(m).len() == 1
         })
-    })
-    .await;
-    let perm = m
-        .iter()
-        .find(|e| e["direction"].as_str() == Some("in") && e["msg"]["id"] == 9101)
-        .unwrap();
-    assert_eq!(
-        perm["msg"]["result"]["outcome"],
-        json!({"outcome": "selected", "optionId": "deny"})
-    );
-    let unknown = m
-        .iter()
-        .find(|e| e["direction"].as_str() == Some("in") && e["msg"]["id"] == 9102)
-        .unwrap();
-    assert_eq!(unknown["msg"]["error"]["code"], -32601);
-    assert!(unknown["msg"]["error"]["message"]
-        .as_str()
-        .unwrap()
-        .contains("fs/read_text_file"));
+        .await;
+        let cancels = select(&m, "in", "session/cancel");
+        assert_eq!(cancels.len(), 1);
+        assert_eq!(cancels[0]["params"]["sessionId"], session_id_from_log(&m));
 
-    assert!(token_texts(&events).iter().all(|t| t != "STDERR-LEAK"));
-    assert_eq!(token_texts(&events), update_texts(&m));
-    assert!(matches!(events.last(), Some(Ok(StreamEvent::Done))));
-}
-/// Given a non-Goose agent that records but never answers the persona
-/// override; when spawn is called with a persona; then the override is sent
-/// once, spawn returns inside the 2s bound plus 0.5s slack, and a turn still
-/// streams the fixture reply and Done. Retained: override is a handshake step.
-#[tokio::test]
-async fn non_goose_agent_that_ignores_override_does_not_stall_spawn() {
-    let _guard = crate::acp::TEST_ENV_LOCK.lock().unwrap(); // cargo test is parallel
-    let _env = EnvGuard::capture();
-    let s = Scratch::new("non-goose");
-    let wrapper = write_wrapper(
-        &s,
-        WrapperOpts {
-            non_goose: true,
-            ..Default::default()
-        },
-    );
-    let cmd = command_line(&s, &wrapper);
-    let t0 = Instant::now();
-    let session = AgentSession::spawn(
-        &cmd,
-        config(&s, "still works", 3, "persona", json!({})),
-    )
-    .await
-    .unwrap();
-    assert!(
-        t0.elapsed() < Duration::from_millis(2500),
-        "spawn stalled {:.2}s on an unanswered persona override",
-        t0.elapsed().as_secs_f64()
-    );
+        let second = collect(session.turn("two").await.unwrap()).await;
+        assert!(matches!(second.last(), Some(Ok(StreamEvent::Done))));
+        assert_eq!(token_texts(&second).join(""), reply);
 
-    let m = wait_for(&s.log(), |m| {
-        select(m, "in", "_goose/unstable/session/system-prompt/set").len() == 1
-    })
-    .await;
-    assert_eq!(select(&m, "in", "session/new").len(), 1);
-    assert_eq!(session_id_from_log(&m).is_empty(), false);
-
-    let events = collect(session.turn("go").await.unwrap()).await;
-    assert_eq!(token_texts(&events).join(""), "still works");
-    assert!(matches!(events.last(), Some(Ok(StreamEvent::Done))));
-}
-/// Given the retained process-per-command from_command/stream_chat path in a
-/// private workspace; when the first stream completes, reset_session() runs, a
-/// second stream completes, and a third is dropped after its first token; then
-/// reset yields two initialize/session/new/prompt pairs, completed streams
-/// equal the fixture chunks with Done and no session/cancel, and the drop sends
-/// one session/cancel with the current sessionId. Retained: upstream path.
-#[tokio::test]
-async fn retained_stream_chat_keeps_the_upstream_path_working() {
-    let _guard = crate::acp::TEST_ENV_LOCK.lock().unwrap(); // cargo test is parallel
-    let _env = EnvGuard::capture();
-    let s = Scratch::new("retained-stream-chat");
-    std::env::set_var("KOMOREBI_AGENT_WORKSPACE", &s.cwd());
-    std::env::set_var("FAKE_ACP_LOG", &s.log());
-    std::env::set_var("FAKE_ACP_REPLY", "retained reply");
-    std::env::set_var("FAKE_ACP_CHUNKS", "3");
-    std::env::set_var("FAKE_ACP_DELAY", "0.05");
-    let wrapper = write_wrapper(&s, WrapperOpts::default());
-    let cmd = command_line(&s, &wrapper);
-
-    crate::acp::AcpClient::reset_session().await;
-    let client = crate::acp::AcpClient::from_command(&cmd).unwrap();
-
-    let (first_stream, _) = client
-        .stream_chat(&[ChatMessage::user("one")])
-        .await
-        .unwrap();
-    let first = collect(first_stream).await;
-    let m = wait_for(&s.log(), |m| prompt_indices(m).len() == 1).await;
-    let p = prompt_indices(&m);
-    assert_eq!(updates_between(&m, p[0], m.len()), token_texts(&first));
-    assert!(matches!(first.last(), Some(Ok(StreamEvent::Done))));
-    assert_eq!(select(&m, "in", "session/cancel").len(), 0);
-
-    // reset_session() must replace the shared session rather than resume it.
-    crate::acp::AcpClient::reset_session().await;
-
-    let (second_stream, _) = client
-        .stream_chat(&[ChatMessage::user("two")])
-        .await
-        .unwrap();
-    let second = collect(second_stream).await;
-    let m = wait_for(&s.log(), |m| prompt_indices(m).len() == 2).await;
-    let p = prompt_indices(&m);
-    assert_eq!(updates_between(&m, p[0], p[1]), token_texts(&first));
-    assert_eq!(updates_between(&m, p[1], m.len()), token_texts(&second));
-    assert!(matches!(second.last(), Some(Ok(StreamEvent::Done))));
-    assert_eq!(token_texts(&second).join(""), "retained reply");
-    assert_eq!(select(&m, "in", "initialize").len(), 2);
-    assert_eq!(select(&m, "in", "session/new").len(), 2);
-    assert_eq!(select(&m, "in", "session/prompt").len(), 2);
-    assert_eq!(select(&m, "in", "session/cancel").len(), 0);
-    let ids = session_ids_from_log(&m);
-    assert_eq!(ids.len(), 2);
-    if ids[0] == ids[1] {
-        assert_eq!(ids[0], "fake-session-1"); // current fixture constant
-    } else {
-        assert_ne!(ids[0], ids[1]); // fixture now supplies distinct ids
+        let m = wait_for(&s.log(), |m| prompt_indices(m).len() == 2).await;
+        assert_eq!(select(&m, "in", "session/cancel").len(), 1);
+        assert_eq!(select(&m, "in", "initialize").len(), 1);
+        assert_eq!(select(&m, "in", "session/new").len(), 1);
+        assert_eq!(
+            select(&m, "in", "_goose/unstable/session/system-prompt/set").len(),
+            1
+        );
+        let prompts = select(&m, "in", "session/prompt");
+        assert_eq!(prompts.len(), 2);
+        assert_eq!(prompts[1]["params"]["sessionId"], session_id_from_log(&m));
     }
-    let current_id = ids[1].clone();
-
-    // Final row (dead-process replacement): the fixture has `fake/exit`, but
-    // the pinned public API exposes no child stdin, so dead-process replacement
-    // is not driven here. The replacement assertion above (two handshakes from
-    // reset_session()) is the only one this test pins; no kill mechanism is
-    // invented.
-
-    let (mut third, _) = client
-        .stream_chat(&[ChatMessage::user("three")])
+    /// Given one live AgentSession; when the last handle is dropped; then the
+    /// actor ends and the child disappears from /proc. Retained: upstream
+    /// kill_on_drop(true) process ownership.
+    #[tokio::test]
+    async fn dropping_last_handle_kills_the_only_child() {
+        let _guard = crate::acp::TEST_ENV_LOCK.lock().unwrap(); // cargo test is parallel
+        let _env = EnvGuard::capture();
+        let s = Scratch::new("drop");
+        let wrapper = write_wrapper(&s, WrapperOpts::default());
+        let cmd = command_line(&s, &wrapper);
+        let session = AgentSession::spawn(&cmd, config(&s, "unused", 2, "", json!({})))
+            .await
+            .unwrap();
+        wait_for_proc(&s.marker(), 1).await;
+        drop(session);
+        wait_for_proc(&s.marker(), 0).await;
+    }
+    /// Given an agent that sends a permission request and an unknown method
+    /// mid-turn and writes stderr diagnostics; when a turn is drained; then
+    /// reject_once is selected, the unknown method gets -32601, and tokens equal
+    /// exactly the fixture's JSONL chunk texts plus Done with no STDERR-LEAK.
+    /// Retained: agent_request/answer semantics and stderr/stdout isolation.
+    #[tokio::test]
+    async fn agent_requests_are_answered_during_a_turn_and_stdout_stays_protocol_only() {
+        let _guard = crate::acp::TEST_ENV_LOCK.lock().unwrap(); // cargo test is parallel
+        let _env = EnvGuard::capture();
+        let s = Scratch::new("requests");
+        let wrapper = write_wrapper(
+            &s,
+            WrapperOpts {
+                requests: true,
+                noisy: true,
+                ..Default::default()
+            },
+        );
+        let cmd = command_line(&s, &wrapper);
+        let session = AgentSession::spawn(
+            &cmd,
+            config(&s, "answer without disturbance", 3, "", json!({})),
+        )
         .await
         .unwrap();
-    let first_token = third.next().await.expect("fixture streamed a first token");
-    assert!(matches!(first_token, Ok(StreamEvent::Token(_))));
-    drop(third);
+        let events = collect(session.turn("go").await.unwrap()).await;
 
-    let m = wait_for(&s.log(), |m| select(m, "in", "session/cancel").len() == 1).await;
-    assert_eq!(select(&m, "in", "session/prompt").len(), 3);
-    let cancels = select(&m, "in", "session/cancel");
-    assert_eq!(cancels.len(), 1);
-    assert_eq!(cancels[0]["params"]["sessionId"].as_str(), Some(current_id.as_str()));
+        let m = wait_for(&s.log(), |m| {
+            m.iter()
+                .any(|e| e["direction"].as_str() == Some("in") && e["msg"]["id"] == 9101)
+                && m.iter()
+                    .any(|e| e["direction"].as_str() == Some("in") && e["msg"]["id"] == 9102)
+        })
+        .await;
+        let perm = m
+            .iter()
+            .find(|e| e["direction"].as_str() == Some("in") && e["msg"]["id"] == 9101)
+            .unwrap();
+        assert_eq!(
+            perm["msg"]["result"]["outcome"],
+            json!({"outcome": "selected", "optionId": "deny"})
+        );
+        let unknown = m
+            .iter()
+            .find(|e| e["direction"].as_str() == Some("in") && e["msg"]["id"] == 9102)
+            .unwrap();
+        assert_eq!(unknown["msg"]["error"]["code"], -32601);
+        assert!(unknown["msg"]["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("fs/read_text_file"));
 
-    crate::acp::AcpClient::reset_session().await;
-}
+        assert!(token_texts(&events).iter().all(|t| t != "STDERR-LEAK"));
+        assert_eq!(token_texts(&events), update_texts(&m));
+        assert!(matches!(events.last(), Some(Ok(StreamEvent::Done))));
+    }
+    /// Given a non-Goose agent that records but never answers the persona
+    /// override; when spawn is called with a persona; then the override is sent
+    /// once, spawn returns inside the 2s bound plus 0.5s slack, and a turn still
+    /// streams the fixture reply and Done. Retained: override is a handshake step.
+    #[tokio::test]
+    async fn non_goose_agent_that_ignores_override_does_not_stall_spawn() {
+        let _guard = crate::acp::TEST_ENV_LOCK.lock().unwrap(); // cargo test is parallel
+        let _env = EnvGuard::capture();
+        let s = Scratch::new("non-goose");
+        let wrapper = write_wrapper(
+            &s,
+            WrapperOpts {
+                non_goose: true,
+                ..Default::default()
+            },
+        );
+        let cmd = command_line(&s, &wrapper);
+        let t0 = Instant::now();
+        let session = AgentSession::spawn(&cmd, config(&s, "still works", 3, "persona", json!({})))
+            .await
+            .unwrap();
+        assert!(
+            t0.elapsed() < Duration::from_millis(2500),
+            "spawn stalled {:.2}s on an unanswered persona override",
+            t0.elapsed().as_secs_f64()
+        );
+
+        let m = wait_for(&s.log(), |m| {
+            select(m, "in", "_goose/unstable/session/system-prompt/set").len() == 1
+        })
+        .await;
+        assert_eq!(select(&m, "in", "session/new").len(), 1);
+        assert!(!session_id_from_log(&m).is_empty());
+
+        let events = collect(session.turn("go").await.unwrap()).await;
+        assert_eq!(token_texts(&events).join(""), "still works");
+        assert!(matches!(events.last(), Some(Ok(StreamEvent::Done))));
+    }
+    /// Given a completed retained first turn and then a reused-session turn whose
+    ///   messages carry fresh leading context, history and a late system tool result
+    /// When that reused stream completes
+    /// Then its returned record holds the exact final outbound prompt, with only
+    ///   the three leading system roles and count, and no persona, replayed history
+    ///   or late tool result, and the fake-acp wire text is byte-identical to it
+    /// And the retained reset, second-stream and drop-cancel assertions are unchanged
+    ///
+    /// Given the retained process-per-command from_command/stream_chat path in a
+    /// private workspace; when the first stream completes, reset_session() runs, a
+    /// second stream completes, and a third is dropped after its first token; then
+    /// reset yields two initialize/session/new/prompt pairs, completed streams
+    /// equal the fixture chunks with Done and no session/cancel, and the drop sends
+    /// one session/cancel with the current sessionId. Retained: upstream path.
+    #[tokio::test]
+    async fn retained_stream_chat_keeps_the_upstream_path_working() {
+        let _guard = crate::acp::TEST_ENV_LOCK.lock().unwrap(); // cargo test is parallel
+        let _env = EnvGuard::capture();
+        let s = Scratch::new("retained-stream-chat");
+        std::env::set_var("KOMOREBI_AGENT_WORKSPACE", s.cwd());
+        std::env::set_var("FAKE_ACP_LOG", s.log());
+        std::env::set_var("FAKE_ACP_REPLY", "retained reply");
+        std::env::set_var("FAKE_ACP_CHUNKS", "3");
+        std::env::set_var("FAKE_ACP_DELAY", "0.05");
+        let wrapper = write_wrapper(&s, WrapperOpts::default());
+        let cmd = command_line(&s, &wrapper);
+
+        crate::acp::AcpClient::reset_session().await;
+        let client = crate::acp::AcpClient::from_command(&cmd).unwrap();
+
+        let (first_stream, _) = client
+            .stream_chat(&[ChatMessage::user("one")])
+            .await
+            .unwrap();
+        let first = collect(first_stream).await;
+        let m = wait_for(&s.log(), |m| prompt_indices(m).len() == 1).await;
+        let p = prompt_indices(&m);
+        assert_eq!(updates_between(&m, p[0], m.len()), token_texts(&first));
+        assert!(matches!(first.last(), Some(Ok(StreamEvent::Done))));
+        assert_eq!(select(&m, "in", "session/cancel").len(), 0);
+
+        // R1 — reused-session record/wire text. The producer's record is the
+        // exact string fake-acp receives, and only the leading system run is
+        // described; the persona, replayed turns and late tool result stay out.
+        let reused_messages = [
+            ChatMessage::system("persona"),
+            ChatMessage::system("context"),
+            ChatMessage::system(WINDOW_LINE),
+            ChatMessage::user("hi"),
+            ChatMessage::assistant("hello"),
+            ChatMessage::system("tool result"),
+            ChatMessage::user("again"),
+        ];
+        let (reused_stream, reused_record) = client.stream_chat(&reused_messages).await.unwrap();
+        let reused = collect(reused_stream).await;
+        let m = wait_for(&s.log(), |m| prompt_indices(m).len() == 2).await;
+        let p = prompt_indices(&m);
+        assert_eq!(updates_between(&m, p[1], m.len()), token_texts(&reused));
+        assert!(matches!(reused.last(), Some(Ok(StreamEvent::Done))));
+        assert_eq!(reused_record.session_prompt_text, REUSED_PROMPT);
+        assert_eq!(
+            reused_record.system_roles,
+            vec![Role::System, Role::System, Role::System]
+        );
+        assert_eq!(reused_record.system_message_count, 3);
+        let prompts = select(&m, "in", "session/prompt");
+        assert_eq!(prompts.len(), 2);
+        let wire_text = prompts[1]["params"]["prompt"][0]["text"]
+            .as_str()
+            .expect("fixture prompt is text");
+        assert_eq!(wire_text, reused_record.session_prompt_text);
+        assert!(wire_text.contains(WINDOW_LINE));
+        for absent in ["persona", "hi", "hello", "tool result"] {
+            assert!(
+                !wire_text.contains(absent),
+                "reused ACP prompt must not contain {absent}"
+            );
+        }
+
+        // reset_session() must replace the shared session rather than resume it.
+        crate::acp::AcpClient::reset_session().await;
+
+        let (second_stream, _) = client
+            .stream_chat(&[ChatMessage::user("two")])
+            .await
+            .unwrap();
+        let second = collect(second_stream).await;
+        let m = wait_for(&s.log(), |m| prompt_indices(m).len() == 3).await;
+        let p = prompt_indices(&m);
+        assert_eq!(updates_between(&m, p[0], p[1]), token_texts(&first));
+        assert_eq!(updates_between(&m, p[1], p[2]), token_texts(&reused));
+        assert_eq!(updates_between(&m, p[2], m.len()), token_texts(&second));
+        assert!(matches!(second.last(), Some(Ok(StreamEvent::Done))));
+        assert_eq!(token_texts(&second).join(""), "retained reply");
+        assert_eq!(select(&m, "in", "initialize").len(), 2);
+        assert_eq!(select(&m, "in", "session/new").len(), 2);
+        assert_eq!(select(&m, "in", "session/prompt").len(), 3);
+        assert_eq!(select(&m, "in", "session/cancel").len(), 0);
+        let ids = session_ids_from_log(&m);
+        assert_eq!(ids.len(), 2);
+        if ids[0] == ids[1] {
+            assert_eq!(ids[0], "fake-session-1"); // current fixture constant
+        } else {
+            assert_ne!(ids[0], ids[1]); // fixture now supplies distinct ids
+        }
+        let current_id = ids[1].clone();
+
+        // Final row (dead-process replacement): the fixture has `fake/exit`, but
+        // the pinned public API exposes no child stdin, so dead-process replacement
+        // is not driven here. The replacement assertion above (two handshakes from
+        // reset_session()) is the only one this test pins; no kill mechanism is
+        // invented.
+
+        let (mut third, _) = client
+            .stream_chat(&[ChatMessage::user("three")])
+            .await
+            .unwrap();
+        let first_token = third.next().await.expect("fixture streamed a first token");
+        assert!(matches!(first_token, Ok(StreamEvent::Token(_))));
+        drop(third);
+
+        let m = wait_for(&s.log(), |m| select(m, "in", "session/cancel").len() == 1).await;
+        assert_eq!(select(&m, "in", "session/prompt").len(), 4);
+        let cancels = select(&m, "in", "session/cancel");
+        assert_eq!(cancels.len(), 1);
+        assert_eq!(
+            cancels[0]["params"]["sessionId"].as_str(),
+            Some(current_id.as_str())
+        );
+
+        crate::acp::AcpClient::reset_session().await;
+    }
 }

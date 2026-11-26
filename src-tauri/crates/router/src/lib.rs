@@ -34,6 +34,8 @@ pub enum Mode {
 /// Async classifier that chooses Local or Cloud based on a query.
 /// Implementations may return `None` to defer to the keyword fallback
 /// (e.g. on timeout or network error).
+// `async_trait` adds `#[must_use]` to a future that is already must_use.
+#[allow(clippy::double_must_use)]
 #[async_trait]
 pub trait IntentClassifier: Send + Sync {
     async fn decide(&self, query: &str) -> Option<Route>;

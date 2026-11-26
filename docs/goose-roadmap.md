@@ -1,10 +1,11 @@
 # Goose integration — sequenced plan
 
 * **Status:** working plan; recut freely
-* **Date:** 2026-11-15; implementation state refreshed 2026-11-22
-* **Current tree:** `feat/goose-agent-tdd` from `origin/develop` @ `bcab2c4`.
-  T1, T2, B3, B1, A1, A2, A3 (+F1) and the G3 recording gate are done; commits,
-  gates and evidence are in [agents/handoff.md](agents/handoff.md).
+* **Date:** 2026-11-15; implementation state refreshed 2026-11-27
+* **Current tree:** `feat/goose-agent-tdd`, merged with `origin/develop` @
+  `6c1f1a9`. T1, T2, B3, B1, A1, A2, A3 (+F1), the G3 recording gate and the
+  exact-prompt ACP turn record are done; commits, gates and evidence are in
+  [agents/handoff.md](agents/handoff.md).
 * **Design and evidence:** [goose-agent.md](goose-agent.md),
   [spikes/goose-local/README.md](../spikes/goose-local/README.md)
 * **Session state:** [agents/handoff.md](agents/handoff.md)
@@ -94,7 +95,7 @@ C2 + C3 + a soak period ──> R1 ──> R2 ──> R3
 | **A1** | ~~you want the pure decisions before process code~~ **done 2026-11-21** (`11d10c8`) |
 | **A2** | ~~you want one child and one handshake~~ **done 2026-11-21** (`c107a32`, dark) |
 | **A3** | ~~you want the app to reuse the session~~ **done 2026-11-22** (`8991c11`, +F1) |
-| **G3** | ~~you want a recorded warm-turn latency~~ **recorded 2026-11-22** (`73a051f`; MISS prints and passes) |
+| **G3** | ~~you want a recorded warm-turn latency~~ **recorded** (`73a051f`; MISS prints and passes; final re-run 2.94 s MISS) |
 | **B3** | ~~you want to retire the biggest unknown early~~ **done 2026-11-20 (negative)** (`aeeb3f9`) |
 | **A4**, **B2**, **B4**, **C1** | these can start now |
 | **S1** | you are working on the UI and none of the above |
@@ -102,7 +103,8 @@ C2 + C3 + a soak period ──> R1 ──> R2 ──> R3
 
 Original order for one agent working alone:
 **T1 → T2 → B3 → B1 → A1 → A2 → B2 → B4 → B5 → A3 → C1 → C2**, then S, then R.
-As of 2026-11-22 the done prefix is **T1, T2, B3, B1, A1, A2, A3**; from here:
+As of 2026-11-27 the done prefix is **T1, T2, B3, B1, A1, A2, A3** plus the G3
+recording gate and the exact-prompt ACP turn record; from here:
 **A4 → B2 → B4 → C1 → B5 → C2**, then S, then R.
 
 `B3` was early on purpose: it was the only step that could invalidate the shape
@@ -117,7 +119,7 @@ than a hard gate.
 | **G0** | logic is right | `cargo test -p komorebi-cloud` (and the touched crate) |
 | **G1** | protocol is right, without a model | a fake ACP agent / MCP peer records the exchange |
 | **G2** | tool selection still scores | `python3 spikes/goose-local/matrix.py` = 12/12 |
-| **G3** | latency recording | first token and full turn, warm and cold, **recorded, not asserted**: a MISS prints and passes. Done 2026-11-22 (`73a051f`); two real runs gave 734 ms PASS and 2.67 s MISS — a variable result and an open C1/C2 product question, **not a transport regression**. |
+| **G3** | latency recording | first token and full turn, warm and cold, **recorded, not asserted**: a MISS prints and passes. Done (`73a051f`); three real runs gave 734 ms PASS, 2.67 s MISS and 2.94 s MISS — a variable result and an open C1/C2 product question, **not a transport regression**. |
 | **G4** | it feels right | one scenario, written down before trying it. Use the headless harness on `origin/feat/agent-harness`; never open a window or inject input on the operator's desktop. |
 
 G3 is dark by default: `cargo +1.99.0 test -p komorebi-cloud` skips it unless
@@ -237,8 +239,8 @@ invariant is "stable prefix first, volatile last", not the message indices.
 child and one handshake. 28 cloud + 8 router tests passed, 16 mutations killed
 with one disclosed equivalent survivor (`M10-no-drop-shutdown`), step-9 PASS.
 The fake-acp test pins reuse; the "second turn under 2 s" clause below is now
-**recorded by G3 as variable** (734 ms PASS / 2.67 s MISS). Do not read a MISS
-as a failed A2.
+**recorded by G3 as variable** (734 ms PASS / 2.67 s and 2.94 s MISS). Do not read
+a MISS as a failed A2.
 
 **Track** transport · **Dark** yes · **Depends** T2, A1 · **Size** M
 
@@ -276,8 +278,12 @@ serialises turns through the mutex. The F1 review finding is fixed in the same
 commit: replay `Err` propagates, cancellation is checked inside every stream
 and is never an error, and A1 bookkeeping is skipped on cancel. 16 app + 29
 cloud tests, workspace check green, 17 kills / 4 disclosed survivors, step-9
-PASS. Still behind the existing `acp` setting; upstream `AcpClient` and the
-provider paths stay.
+PASS. The final integration commit adds the exact final wire prompt to the dev
+turn log for completed turns and strips it on cancel/failure at the final write
+path; H1–H4 and seven mutants are in
+[agents/acp-turn-record-evidence.md](agents/acp-turn-record-evidence.md). Still
+behind the existing `acp` setting; upstream `AcpClient` and the provider paths
+stay.
 
 **Track** transport · **Dark** no (behind the existing `acp` setting) · **Depends** A2 · **Size** S
 
@@ -293,8 +299,8 @@ the rest (already true because `build_messages` puts persona first).
 
 * With `fake-acp.py` as the agent command: two chat turns produce one child.
 * With Goose + `:8080`: two turns on one child, timings recorded in the handoff
-  (**734 ms PASS and 2.67 s MISS** across two G3 runs). The target is variable;
-  see G3 in Gates and C1/C2.
+  (**734 ms PASS, 2.67 s and 2.94 s MISS** across three G3 runs). The target is
+  variable; see G3 in Gates and C1/C2.
 * Clearing the setting returns to the old provider path with no code change.
 * `cargo test -p komorebi` passes (at minimum the chat/runner tests).
 
@@ -305,8 +311,9 @@ agent per configured command" invariant; it is what buys the cache.
 
 ### A4 — Cancel and resync
 
-**Status: open (2026-11-22).** F1 (inside A3) proved cancel is non-error and
-checked mid-replay at the `deliver_prompts` seam, but the full resync state
+**Status: open (2026-11-27).** F1 (inside A3) proved cancel is non-error and
+checked mid-replay at the `deliver_prompts` seam; the final record fix closes a
+late-cancel metadata leak on the finished turn-log line. The full resync state
 machine — cancel ack/timeout, session usability and "no text leaks into the
 next turn" — is still this card.
 
@@ -498,7 +505,7 @@ bug, not a prompt bug: shorten the result before touching the prompt.
 
 ### C1 — Session profile
 
-**Status: partially landed 2026-11-22.** The child profile is already built by
+**Status: partially landed 2026-11-27.** The child profile is already built by
 `src-tauri/src/chat/engines.rs::session_config` and mirrored by
 `g3_session_config` in the G3 gate, and its exact env/MCP shape is pinned by
 tests. The serialisable `SessionProfile` value and golden file below are still
@@ -529,10 +536,10 @@ changes.
 
 ### C2 — The app drives Goose (the spine)
 
-**Status: open (2026-11-22).** This is where the variable G3 latency has to be
-settled with numbers: 734 ms PASS and 2.67 s MISS on the rewritten A2 path are
-both real, so the cause is a product question (prompt / tool round-trip /
-warm-up), not a transport regression.
+**Status: open (2026-11-27).** This is where the variable G3 latency has to be
+settled with numbers: 734 ms PASS and 2.67 s / 2.94 s MISS on the rewritten A2
+path are all real, so the cause is a product question (prompt / tool round-trip
+/ warm-up), not a transport regression.
 
 **Track** composition · **Dark** no · **Depends** A3, B1, B2, C1 (+B5 evidence) · **Size** M
 

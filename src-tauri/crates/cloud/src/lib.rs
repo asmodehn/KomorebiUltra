@@ -14,7 +14,7 @@ use std::pin::Pin;
 mod acp;
 pub use acp::agent_session::{AgentSession, SessionConfig};
 pub use acp::{
-    AcpClient, AcpTurnRecord, HistoryDelta, Plan, Session, Split, delta, outbound, render, split,
+    delta, outbound, render, split, AcpClient, AcpTurnRecord, HistoryDelta, Plan, Session, Split,
 };
 
 pub const DEFAULT_MODEL: &str = "anthropic/claude-3.5-sonnet";
