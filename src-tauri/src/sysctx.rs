@@ -24,6 +24,133 @@ pub struct SystemSnapshot {
     pub hostname: String,
 }
 
+/// Reported when no OS window source is selected. The harness can still inject
+/// one observation; that does not turn an unselected OS source into a capability.
+pub(crate) const NO_WINDOW_SOURCE_REASON: &str = "no passive global window source selected";
+
+/// Reported when an app identity is not a minimal identity. The rejected token
+/// is never carried into a record or a turn; only this name is.
+pub(crate) const INVALID_APP_REASON: &str = "INVALID_APP";
+
+/// The same minimal-identity boundary the perception probe applies to both
+/// compositor events. A non-minimal token is refused whole: no shortening and
+/// no presentation of the raw value.
+pub(crate) fn minimal_app(app: &str) -> bool {
+    let bytes = app.as_bytes();
+    let minimal_chars = !bytes.is_empty()
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+    minimal_chars && !blob_like(bytes)
+}
+
+fn is_hex(b: &u8) -> bool {
+    b.is_ascii_hexdigit()
+}
+
+fn hex_group(bytes: &[u8], offset: usize, len: usize) -> bool {
+    bytes[offset..offset + len].iter().all(is_hex)
+}
+
+fn blob_like(bytes: &[u8]) -> bool {
+    let n = bytes.len();
+    // Hyphen-separated UUID shape with any suffix.
+    for i in 0..n.saturating_sub(35) {
+        if hex_group(bytes, i, 8)
+            && bytes[i + 8] == b'-'
+            && hex_group(bytes, i + 9, 4)
+            && bytes[i + 13] == b'-'
+            && hex_group(bytes, i + 14, 4)
+            && bytes[i + 18] == b'-'
+            && hex_group(bytes, i + 19, 4)
+            && bytes[i + 23] == b'-'
+            && hex_group(bytes, i + 24, 12)
+        {
+            return true;
+        }
+    }
+    // Long opaque runs: hex blobs and base64-like or credential blobs.
+    for i in 0..n {
+        let hex = bytes[i..].iter().take_while(|b| is_hex(b)).count();
+        let alnum = bytes[i..]
+            .iter()
+            .take_while(|b| b.is_ascii_alphanumeric())
+            .count();
+        if hex >= 32 || alnum >= 40 {
+            return true;
+        }
+    }
+    // AKIA / ASIA followed by at least twelve uppercase letters or digits.
+    for i in 0..n.saturating_sub(3) {
+        if bytes[i] != b'A'
+            || (bytes[i + 1] != b'K' && bytes[i + 1] != b'S')
+            || bytes[i + 2] != b'I'
+            || bytes[i + 3] != b'A'
+        {
+            continue;
+        }
+        let tail = bytes[i + 4..]
+            .iter()
+            .take_while(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+            .count();
+        if tail >= 12 {
+            return true;
+        }
+    }
+    false
+}
+
+/// A read-only window observation. Dev tools may read the whole record; an ACP
+/// turn carries only app, rectangle and state plus source and time. Titles,
+/// pixels, paths, URLs and credential-like text are deliberately absent.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WindowContext {
+    pub id: String,
+    pub app: String,
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+    pub output: String,
+    pub workspace: String,
+    pub state: String,
+    pub source: String,
+    pub at_ms: u64,
+}
+
+impl WindowContext {
+    /// The bounded line an ACP turn carries. The opaque id, output and workspace
+    /// stay in the observation record; only app, rectangle, state, source and
+    /// time cross into the turn.
+    fn context_line(&self) -> String {
+        format!(
+            "window context: available source={} at={} app={} x={} y={} w={} h={} state={}",
+            self.source, self.at_ms, self.app, self.x, self.y, self.w, self.h, self.state
+        )
+    }
+}
+
+/// The exact window line a turn carries: one marker, no trailing newline.
+/// The dev harness uses this with its own observation, never with the global one.
+pub(crate) fn window_context_line(context: Option<&WindowContext>) -> String {
+    match context {
+        Some(window) if !minimal_app(&window.app) => {
+            format!("- window context: unavailable reason={INVALID_APP_REASON}")
+        }
+        Some(window) => format!("- {}", window.context_line()),
+        None => format!("- window context: unavailable reason={NO_WINDOW_SOURCE_REASON}"),
+    }
+}
+
+/// Set by the dev harness when it consumes a window observation. No OS window
+/// source writes here, so a process with no harness and no adapter reports
+/// the unavailable reason below.
+static WINDOW_CONTEXT: Lazy<Mutex<Option<WindowContext>>> = Lazy::new(|| Mutex::new(None));
+
+pub fn set_window_context(context: WindowContext) {
+    *WINDOW_CONTEXT.lock() = Some(context);
+}
+
 static CACHE: Lazy<Mutex<Option<(Instant, SystemSnapshot)>>> = Lazy::new(|| Mutex::new(None));
 const STATIC_TTL: Duration = Duration::from_secs(300);
 
@@ -156,6 +283,176 @@ pub fn render_context_message() -> String {
     if !snap.hostname.is_empty() {
         out.push_str(&format!("- hostname: {}\n", snap.hostname));
     }
+    out.push_str(&format!(
+        "{}\n",
+        window_context_line(WINDOW_CONTEXT.lock().as_ref())
+    ));
     out.push_str("Use these only when the user asks; do not proactively reveal them.");
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Given per-turn ACP context with no window observation, a normal window observation and every
+    ///   rejected-app row
+    /// When the context message is rendered
+    /// Then no catalogue-specific token appears in the ACP text: no catalogue name containing `:` or
+    ///   `_`, neither mode word, and no mutating-permission reason; the exact window lines and
+    ///   preamble/trailer stay pinned by the host test
+    #[test]
+    fn context_message_reports_no_window_source() {
+        let msg = render_context_message();
+        const CATALOGUE_SPECIFIC: [&str; 14] = [
+            "active_window",
+            "context_snapshot",
+            "list_screens",
+            "top_processes",
+            "read_file",
+            "list_dir",
+            "screen_vision",
+            "move_cursor",
+            "write_file",
+            "cursor:global",
+            "window:context",
+            "observe",
+            "mutate",
+            "desktop_automation_enabled",
+        ];
+        for token in CATALOGUE_SPECIFIC {
+            assert!(
+                !msg.lines().any(|line| line.contains(token)),
+                "ACP text leaked catalogue token: {token}"
+            );
+        }
+        assert!(msg.starts_with("User environment (facts you may reference if relevant):\n"));
+        assert!(msg.contains("- current date: "));
+        assert!(msg.contains("- current time: "));
+        assert!(msg.contains("- OS: "));
+        assert!(msg.ends_with("Use these only when the user asks; do not proactively reveal them."));
+        assert!(msg.contains(
+            "- window context: unavailable reason=no passive global window source selected"
+        ));
+        assert!(!msg.contains("- window context: available"));
+        assert_eq!(
+            msg.lines()
+                .filter(|line| line.starts_with("- window context:"))
+                .collect::<Vec<_>>(),
+            vec!["- window context: unavailable reason=no passive global window source selected"]
+        );
+
+        struct RestoreNoWindowContext;
+        impl Drop for RestoreNoWindowContext {
+            fn drop(&mut self) {
+                *WINDOW_CONTEXT.lock() = None;
+            }
+        }
+        let _restore = RestoreNoWindowContext; // installed before the set, restores on panic too
+
+        set_window_context(WindowContext {
+            id: "0x2a".into(),
+            app: "org.example.Editor".into(),
+            x: 100,
+            y: 200,
+            w: 800,
+            h: 600,
+            output: "DP-1".into(),
+            workspace: "ws-3".into(),
+            state: "active".into(),
+            source: "mirror".into(),
+            at_ms: 1800,
+        });
+        let with_observation = render_context_message();
+        for token in CATALOGUE_SPECIFIC {
+            assert!(
+                !with_observation.lines().any(|line| line.contains(token)),
+                "ACP text leaked catalogue token: {token}"
+            );
+        }
+        const ACP_WINDOW_LINE: &str = "- window context: available source=mirror at=1800 app=org.example.Editor x=100 y=200 w=800 h=600 state=active";
+        assert!(
+            with_observation.contains(&format!("{ACP_WINDOW_LINE}\n")),
+            "per-turn context message must render the exact window line"
+        );
+        assert_eq!(
+            with_observation
+                .lines()
+                .filter(|line| line.starts_with("- window context:"))
+                .collect::<Vec<_>>(),
+            vec![ACP_WINDOW_LINE]
+        );
+        assert!(!with_observation.contains("id="));
+        assert!(!with_observation.contains("output="));
+        assert!(!with_observation.contains("workspace="));
+        assert!(!with_observation.contains("- window context: unavailable"));
+        assert!(with_observation
+            .starts_with("User environment (facts you may reference if relevant):\n"));
+        assert!(with_observation
+            .ends_with("Use these only when the user asks; do not proactively reveal them."));
+
+        let normal = WindowContext {
+            id: "0x2a".into(),
+            app: "org.example.Editor".into(),
+            x: 100,
+            y: 200,
+            w: 800,
+            h: 600,
+            output: "DP-1".into(),
+            workspace: "ws-3".into(),
+            state: "active".into(),
+            source: "harness".into(),
+            at_ms: 1800,
+        };
+        let rejected_apps = [
+            ("uuid", "123e4567-e89b-12d3-a456-426614174000"),
+            ("uuid-suffix", "123e4567-e89b-12d3-a456-426614174000.x"),
+            ("akia", "AKIAEXAMPLE1234567890"),
+            ("asia", "ASIAEXAMPLE1234567890"),
+            ("hex32", "9f3ad41c7b2e4a5180cd6f27ba39e412"),
+            ("alnum40", "Ab12Cd34Ef56Gh78Ij90Kl12Mn34Op56Qr78St90"),
+            (
+                "alnum40-padded",
+                "Ab12Cd34Ef56Gh78Ij90Kl12Mn34Op56Qr78St90==",
+            ),
+            ("path", "/home/alexv/.config/com.example.App/secrets.ini"),
+            ("url", "https://user:token9f3a@portal.invalid/app"),
+            ("title", "title=ACME_SALARY_42"),
+            ("pixel", "pixel=AAABBBCCC"),
+        ];
+        for (name, app) in rejected_apps {
+            set_window_context(WindowContext {
+                app: app.into(),
+                ..normal.clone()
+            });
+            let msg = render_context_message();
+            for token in CATALOGUE_SPECIFIC {
+                assert!(
+                    !msg.lines().any(|line| line.contains(token)),
+                    "{name}: ACP text leaked catalogue token: {token}"
+                );
+            }
+            assert!(!msg.contains("- window context: available"), "{name}");
+            assert!(!msg.contains(app), "{name}: rejected token leaked");
+            assert!(msg.contains("INVALID_APP"), "{name}: named reason absent");
+            assert_eq!(
+                msg.lines()
+                    .filter(|line| line.starts_with("- window context:"))
+                    .collect::<Vec<_>>(),
+                vec!["- window context: unavailable reason=INVALID_APP"],
+                "{name}: exact window line"
+            );
+            assert!(
+                msg.starts_with("User environment (facts you may reference if relevant):\n"),
+                "{name}: preamble changed"
+            );
+            assert!(
+                msg.ends_with("Use these only when the user asks; do not proactively reveal them."),
+                "{name}: trailer changed"
+            );
+            assert!(msg.contains("- current date: "), "{name}: date line lost");
+            assert!(msg.contains("- current time: "), "{name}: time line lost");
+            assert!(msg.contains("- OS: "), "{name}: OS line lost");
+        }
+    }
 }

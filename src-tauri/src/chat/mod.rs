@@ -386,12 +386,11 @@ mod tests {
             AcpClient::reset_session().await;
             let client = AcpClient::from_command(&upstream_cmd).unwrap();
 
-            let _first: Vec<_> = client
+            let (first_stream, _) = client
                 .stream_chat(&[ChatMessage::user("before clear")])
                 .await
-                .unwrap()
-                .collect()
-                .await;
+                .unwrap();
+            let _first: Vec<_> = first_stream.collect().await;
             let first_log = wait_for_prompts(&u.log(), 1).await;
             assert_eq!(count_in(&first_log, "initialize"), 1);
             assert_eq!(count_in(&first_log, "session/new"), 1);
@@ -399,12 +398,11 @@ mod tests {
 
             service.clear().await;
 
-            let _second: Vec<_> = client
+            let (second_stream, _) = client
                 .stream_chat(&[ChatMessage::user("after clear")])
                 .await
-                .unwrap()
-                .collect()
-                .await;
+                .unwrap();
+            let _second: Vec<_> = second_stream.collect().await;
             let second_log = wait_for_prompts(&u.log(), 2).await;
             assert_eq!(count_in(&second_log, "initialize"), 2);
             assert_eq!(count_in(&second_log, "session/new"), 2);

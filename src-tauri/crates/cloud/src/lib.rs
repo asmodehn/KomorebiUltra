@@ -13,7 +13,9 @@ use std::pin::Pin;
 
 mod acp;
 pub use acp::agent_session::{AgentSession, SessionConfig};
-pub use acp::{AcpClient, HistoryDelta, Plan, Session, Split, delta, outbound, render, split};
+pub use acp::{
+    AcpClient, AcpTurnRecord, HistoryDelta, Plan, Session, Split, delta, outbound, render, split,
+};
 
 pub const DEFAULT_MODEL: &str = "anthropic/claude-3.5-sonnet";
 const OPENROUTER_URL: &str = "https://openrouter.ai/api/v1/chat/completions";

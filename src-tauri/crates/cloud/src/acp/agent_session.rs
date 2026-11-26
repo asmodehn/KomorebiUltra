@@ -317,7 +317,6 @@ mod tests {
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
-    use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     struct Scratch {
@@ -688,7 +687,7 @@ async fn spawn_creates_cwd_and_runs_one_child_from_shared_resolver() {
     fs::create_dir_all(&empty_path).unwrap();
     fs::create_dir_all(s.home_agent().parent().unwrap()).unwrap();
     fs::copy(fixture_dir().join("fake-acp.py"), s.root.join("fake_acp.py")).unwrap();
-    let mut py = format!(
+    let py = format!(
         "#!/usr/bin/python3\nimport os, sys\nsys.path.insert(0, {})\nos.environ[\"FAKE_ACP_LOG\"] = {}\nopen(\"child-cwd.txt\", \"w\").write(os.getcwd() + \"\\n\")\nimport fake_acp\nfake_acp.main()\n",
         py_str(&s.root.display().to_string()),
         py_str(&s.log().display().to_string()),
@@ -1142,7 +1141,11 @@ async fn retained_stream_chat_keeps_the_upstream_path_working() {
     crate::acp::AcpClient::reset_session().await;
     let client = crate::acp::AcpClient::from_command(&cmd).unwrap();
 
-    let first = collect(client.stream_chat(&[ChatMessage::user("one")]).await.unwrap()).await;
+    let (first_stream, _) = client
+        .stream_chat(&[ChatMessage::user("one")])
+        .await
+        .unwrap();
+    let first = collect(first_stream).await;
     let m = wait_for(&s.log(), |m| prompt_indices(m).len() == 1).await;
     let p = prompt_indices(&m);
     assert_eq!(updates_between(&m, p[0], m.len()), token_texts(&first));
@@ -1152,7 +1155,11 @@ async fn retained_stream_chat_keeps_the_upstream_path_working() {
     // reset_session() must replace the shared session rather than resume it.
     crate::acp::AcpClient::reset_session().await;
 
-    let second = collect(client.stream_chat(&[ChatMessage::user("two")]).await.unwrap()).await;
+    let (second_stream, _) = client
+        .stream_chat(&[ChatMessage::user("two")])
+        .await
+        .unwrap();
+    let second = collect(second_stream).await;
     let m = wait_for(&s.log(), |m| prompt_indices(m).len() == 2).await;
     let p = prompt_indices(&m);
     assert_eq!(updates_between(&m, p[0], p[1]), token_texts(&first));
@@ -1178,7 +1185,10 @@ async fn retained_stream_chat_keeps_the_upstream_path_working() {
     // reset_session()) is the only one this test pins; no kill mechanism is
     // invented.
 
-    let mut third = client.stream_chat(&[ChatMessage::user("three")]).await.unwrap();
+    let (mut third, _) = client
+        .stream_chat(&[ChatMessage::user("three")])
+        .await
+        .unwrap();
     let first_token = third.next().await.expect("fixture streamed a first token");
     assert!(matches!(first_token, Ok(StreamEvent::Token(_))));
     drop(third);
