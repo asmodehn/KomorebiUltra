@@ -123,8 +123,8 @@ than a hard gate.
 | **G4** | it feels right | one scenario, written down before trying it. Use the headless harness on `origin/feat/agent-harness`; never open a window or inject input on the operator's desktop. |
 
 G3 is dark by default: `cargo +1.99.0 test -p komorebi-cloud` skips it unless
-`G3_GOOSE` names a Goose binary. The exact command and both recordings are in
-[agents/handoff.md](agents/handoff.md).
+`G3_GOOSE` names a Goose binary. The exact command and all three recordings are
+in [agents/handoff.md](agents/handoff.md).
 
 ---
 

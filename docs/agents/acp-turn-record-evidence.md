@@ -22,9 +22,9 @@
    late-cancel window. Oracles are `/tmp/opencode/goose-tdd/h{1,2,3,4}-oracle.py`.
 3. **Gate and transcription.** The unit gate was pinned green first; the folded
    retained rows R1–R7 were transcribed verbatim into the existing tests in
-   `engines.rs`, `turn_log.rs`, `acp.rs`, `acp/session.rs` and
-   `acp/agent_session.rs`. No self-authored test is new: the ACP record helper
-   is production code and the oracles stay outside the tree.
+   `engines.rs`, `turn_log.rs`, `acp.rs` and `acp/agent_session.rs`;
+   `acp/session.rs` was reformatted only. No self-authored test is new: the ACP
+   record helper is production code and the oracles stay outside the tree.
 4. **Red first.** H1 was red before the record call with
    `KeyError: 'session_prompt_text'`. H4 was characterized red with a temporary
    debug-only 400 ms sleep between the ACP reply and `Done`: the finished line
