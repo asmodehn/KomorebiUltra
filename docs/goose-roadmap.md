@@ -103,9 +103,9 @@ C2 + C3 + a soak period ──> R1 ──> R2 ──> R3
 
 Original order for one agent working alone:
 **T1 → T2 → B3 → B1 → A1 → A2 → B2 → B4 → B5 → A3 → C1 → C2**, then S, then R.
-As of 2026-11-27 the done prefix is **T1, T2, B3, B1, A1, A2, A3** plus the G3
-recording gate and the exact-prompt ACP turn record; from here:
-**A4 → B2 → B4 → C1 → B5 → C2**, then S, then R.
+As of 2026-12-19 the done prefix is **T1, T2, B3, B1, A1, A2, A3, A4** plus the
+G3 recording gate and the exact-prompt ACP turn record; from here:
+**B2 → B4 → C1 → B5 → C2**, then S, then R.
 
 `B3` was early on purpose: it was the only step that could invalidate the shape
 of `B4` and the latency budget in `C2`. It did: `B4` is recut around a capture
@@ -311,11 +311,12 @@ agent per configured command" invariant; it is what buys the cache.
 
 ### A4 — Cancel and resync
 
-**Status: open (2026-11-27).** F1 (inside A3) proved cancel is non-error and
-checked mid-replay at the `deliver_prompts` seam; the final record fix closes a
-late-cancel metadata leak on the finished turn-log line. The full resync state
-machine — cancel ack/timeout, session usability and "no text leaks into the
-next turn" — is still this card.
+**Status: done (2026-12-19, uncommitted).** `AgentSession` now cancels and
+drains a dropped turn (2 s resync timeout), ignores late updates while
+draining, queues one in-flight next turn, and marks the session unusable when
+the agent does not resync. `stream_acp` clears the live slot on delivery error
+so the next turn restarts. Covered by 4 `agent_session` tests (ignore-cancel
+no-leak, mid-stream drop, no-resync unusable, dropped queued turn).
 
 **Track** transport · **Dark** no · **Depends** A2, A3 · **Size** S
 

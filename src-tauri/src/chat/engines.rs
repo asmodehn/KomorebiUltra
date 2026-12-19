@@ -269,7 +269,7 @@ pub(super) async fn stream_acp(
 
     let live = slot.as_mut().expect("a session exists after the plan");
     let session = &live.session;
-    let text = deliver_prompts(
+    let text = match deliver_prompts(
         |prompt: &str| {
             let session = &*session;
             let prompt = prompt.to_string();
@@ -287,7 +287,14 @@ pub(super) async fn stream_acp(
             )
         },
     )
-    .await?;
+    .await
+    {
+        Ok(t) => t,
+        Err(e) => {
+            *slot = None;
+            return Err(e);
+        }
+    };
 
     // Cancellation is not an error, but a cancelled turn was not delivered:
     // leave the recorded user-only prefix unchanged. Failure above already

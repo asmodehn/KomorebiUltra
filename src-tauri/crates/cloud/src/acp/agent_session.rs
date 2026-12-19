@@ -16,6 +16,7 @@ use tokio::sync::mpsc;
 
 const PERSONA_METHOD: &str = "_goose/unstable/session/system-prompt/set";
 const PERSONA_TIMEOUT: Duration = Duration::from_secs(2);
+const RESYNC_TIMEOUT: Duration = Duration::from_secs(2);
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 fn next_id() -> u64 {
@@ -45,8 +46,16 @@ impl Default for SessionConfig {
 type Sink = mpsc::UnboundedSender<Result<StreamEvent, CloudError>>;
 
 enum SessionCmd {
-    Prompt { id: u64, text: String, sink: Sink },
+    Prompt {
+        id: u64,
+        text: String,
+        sink: Sink,
+    },
     Cancel,
+    /// The consumer dropped the token stream for `id`; cancel and drain.
+    DropCancel {
+        id: u64,
+    },
     Shutdown,
 }
 
@@ -179,10 +188,35 @@ impl AgentSession {
                 sink,
             })
             .map_err(|_| CloudError::Acp("agent session closed".into()))?;
-        Ok(Box::pin(async_stream::stream! {
-            while let Some(evt) = rx.recv().await {
-                yield evt;
+        let cmd = self.cmd.clone();
+        struct Guard {
+            id: u64,
+            done: bool,
+            cmd: mpsc::UnboundedSender<SessionCmd>,
+        }
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                if !self.done {
+                    let _ = self.cmd.send(SessionCmd::DropCancel { id: self.id });
+                }
             }
+        }
+        let guard = Guard {
+            id,
+            done: false,
+            cmd,
+        };
+        Ok(Box::pin(async_stream::stream! {
+            let mut guard = guard;
+            while let Some(evt) = rx.recv().await {
+                let terminal = matches!(evt, Ok(StreamEvent::Done) | Err(_));
+                yield evt;
+                if terminal {
+                    guard.done = true;
+                    break;
+                }
+            }
+            guard.done = true;
         }))
     }
 
@@ -228,20 +262,69 @@ async fn run_session(
     session_id: String,
     mut rx: mpsc::UnboundedReceiver<SessionCmd>,
 ) {
-    let mut active: Option<(u64, Sink)> = None;
+    let mut active: Option<(u64, Option<Sink>)> = None;
+    let mut draining_deadline: Option<tokio::time::Instant> = None;
+    let mut pending: Option<(u64, String, Sink)> = None;
+    let mut dead = false;
+
+    async fn start_prompt(
+        stdin: &mut super::Stdin,
+        session_id: &str,
+        id: u64,
+        text: String,
+        sink: Sink,
+    ) -> Result<(u64, Option<Sink>), (Sink, CloudError)> {
+        let req = super::request(
+            id,
+            "session/prompt",
+            json!({
+                "sessionId": session_id,
+                "prompt": [{ "type": "text", "text": text }]
+            }),
+        );
+        match super::write_msg(stdin, &req).await {
+            Ok(()) => Ok((id, Some(sink))),
+            Err(e) => Err((sink, e)),
+        }
+    }
+
     loop {
+        let drain_sleep = async {
+            if let Some(deadline) = draining_deadline {
+                tokio::time::sleep_until(deadline).await;
+            } else {
+                std::future::pending::<()>().await;
+            }
+        };
         tokio::select! {
+            _ = drain_sleep, if draining_deadline.is_some() => {
+                // The agent did not answer the cancelled prompt in time.
+                dead = true;
+                active = None;
+                draining_deadline = None;
+                if let Some((_, _, sink)) = pending.take() {
+                    let _ = sink.send(Err(CloudError::Acp("agent session did not resync after cancel".into())));
+                }
+            }
             cmd = rx.recv() => {
                 let Some(cmd) = cmd else { break };
                 match cmd {
                     SessionCmd::Prompt { id, text, sink } => {
-                        let req = super::request(id, "session/prompt", json!({
-                            "sessionId": session_id,
-                            "prompt": [{ "type": "text", "text": text }]
-                        }));
-                        match super::write_msg(&mut stdin, &req).await {
-                            Ok(()) => active = Some((id, sink)),
-                            Err(e) => { let _ = sink.send(Err(e)); }
+                        if dead {
+                            let _ = sink.send(Err(CloudError::Acp("agent session is not reusable after cancel".into())));
+                            continue;
+                        }
+                        if draining_deadline.is_some() {
+                            pending = Some((id, text, sink));
+                            continue;
+                        }
+                        if active.is_some() {
+                            let _ = sink.send(Err(CloudError::Acp("agent session already has an active turn".into())));
+                            continue;
+                        }
+                        match start_prompt(&mut stdin, &session_id, id, text, sink).await {
+                            Ok(a) => active = Some(a),
+                            Err((sink, e)) => { let _ = sink.send(Err(e)); }
                         }
                     }
                     SessionCmd::Cancel => {
@@ -251,6 +334,24 @@ async fn run_session(
                             json!({ "sessionId": session_id }),
                         );
                         let _ = super::write_msg(&mut stdin, &req).await;
+                    }
+                    SessionCmd::DropCancel { id } => {
+                        if pending.as_ref().is_some_and(|(p, _, _)| *p == id) {
+                            pending = None;
+                            continue;
+                        }
+                        if active.as_ref().is_some_and(|(a, _)| *a == id) && draining_deadline.is_none() {
+                            let req = super::request(
+                                next_id(),
+                                "session/cancel",
+                                json!({ "sessionId": session_id }),
+                            );
+                            let _ = super::write_msg(&mut stdin, &req).await;
+                            if let Some((_, sink)) = active.as_mut() {
+                                *sink = None; // consumer is gone; drain silently
+                            }
+                            draining_deadline = Some(tokio::time::Instant::now() + RESYNC_TIMEOUT);
+                        }
                     }
                     SessionCmd::Shutdown => break,
                 }
@@ -269,14 +370,16 @@ async fn run_session(
                 if msg.get("method").and_then(Value::as_str) == Some("session/update")
                     && msg.get("id").is_none()
                 {
-                    if let Some((_, sink)) = active.as_ref() {
-                        let update = &msg["params"]["update"];
-                        if update["sessionUpdate"] == "agent_message_chunk"
-                            && update["content"]["type"] == "text"
-                        {
-                            let text = update["content"]["text"].as_str().unwrap_or_default();
-                            if !text.is_empty() {
-                                let _ = sink.send(Ok(StreamEvent::Token(text.to_string())));
+                    if draining_deadline.is_none() {
+                        if let Some((_, Some(sink))) = active.as_ref() {
+                            let update = &msg["params"]["update"];
+                            if update["sessionUpdate"] == "agent_message_chunk"
+                                && update["content"]["type"] == "text"
+                            {
+                                let text = update["content"]["text"].as_str().unwrap_or_default();
+                                if !text.is_empty() {
+                                    let _ = sink.send(Ok(StreamEvent::Token(text.to_string())));
+                                }
                             }
                         }
                     }
@@ -285,17 +388,43 @@ async fn run_session(
                 let Some(id) = msg.get("id").and_then(Value::as_u64) else { continue };
                 if active.as_ref().is_some_and(|(a, _)| *a == id) {
                     let Some((_, sink)) = active.take() else { continue };
-                    if let Some(err) = msg.get("error") {
-                        let text = err["message"].as_str().unwrap_or("unknown error");
-                        let _ = sink.send(Err(CloudError::Acp(text.to_string())));
-                    } else {
-                        let _ = sink.send(Ok(StreamEvent::Done));
+                    if draining_deadline.is_some() {
+                        // Cancelled prompt finally answered: session is usable again.
+                        draining_deadline = None;
+                        if let Some((pid, text, psink)) = pending.take() {
+                            if dead || psink.is_closed() {
+                                if !dead {
+                                    // Consumer dropped the queued prompt while draining.
+                                }
+                                if dead {
+                                    let _ = psink.send(Err(CloudError::Acp("agent session is not reusable after cancel".into())));
+                                }
+                            } else {
+                                match start_prompt(&mut stdin, &session_id, pid, text, psink).await {
+                                    Ok(a) => active = Some(a),
+                                    Err((psink, e)) => { let _ = psink.send(Err(e)); }
+                                }
+                            }
+                        }
+                        // Drained: drop sink (already None on drop-cancel path).
+                        continue;
+                    }
+                    if let Some(sink) = sink {
+                        if let Some(err) = msg.get("error") {
+                            let text = err["message"].as_str().unwrap_or("unknown error");
+                            let _ = sink.send(Err(CloudError::Acp(text.to_string())));
+                        } else {
+                            let _ = sink.send(Ok(StreamEvent::Done));
+                        }
                     }
                 }
             }
         }
     }
-    if let Some((_, sink)) = active.take() {
+    if let Some((_, Some(sink))) = active.take() {
+        let _ = sink.send(Err(CloudError::Acp("agent session closed".into())));
+    }
+    if let Some((_, _, sink)) = pending.take() {
         let _ = sink.send(Err(CloudError::Acp("agent session closed".into())));
     }
     let _ = child.kill().await;
@@ -419,11 +548,19 @@ mod tests {
             .unwrap()
     }
 
+    #[derive(Clone)]
+    struct ScriptedReply {
+        text: String,
+        chunks: usize,
+        delay: f64,
+    }
+
     #[derive(Default)]
     struct WrapperOpts {
         non_goose: bool,
         noisy: bool,
         requests: bool,
+        replies: Vec<ScriptedReply>,
     }
 
     /// Reuses the committed fake-acp.py verbatim. The temp wrapper only pins
@@ -484,6 +621,39 @@ def handle(msg):
 fake_acp.handle = handle
 "#,
             );
+        }
+        if !opts.replies.is_empty() {
+            let rows: Vec<Value> = opts
+                .replies
+                .iter()
+                .map(|r| {
+                    json!({
+                        "text": r.text.clone(),
+                        "chunks": r.chunks,
+                        "delay": r.delay,
+                    })
+                })
+                .collect();
+            let rows_json = serde_json::to_string(&rows).unwrap();
+            py.push_str(&format!(
+                r#"
+import fake_acp, json
+_rows = iter(json.loads({}))
+_orig_handle_scripted = fake_acp.handle
+def handle_scripted(msg):
+    if msg.get("method") == "session/prompt":
+        try:
+            _row = next(_rows)
+            fake_acp.REPLY = _row["text"]
+            fake_acp.CHUNKS = int(_row["chunks"])
+            fake_acp.DELAY = float(_row["delay"])
+        except StopIteration:
+            pass
+    return _orig_handle_scripted(msg)
+fake_acp.handle = handle_scripted
+"#,
+                py_str(&rows_json)
+            ));
         }
         py.push_str("import fake_acp\nfake_acp.main()\n");
         fs::write(&path, py).unwrap();
@@ -596,6 +766,13 @@ fake_acp.handle = handle
 
     fn update_texts(m: &[Value]) -> Vec<String> {
         updates_between(m, 0, m.len())
+    }
+
+    async fn first_token(stream: &mut TokenStream) -> Result<StreamEvent, CloudError> {
+        tokio::time::timeout(Duration::from_secs(2), stream.next())
+            .await
+            .expect("fixture did not stream a first token within 2s")
+            .expect("fixture stream ended before a first token")
     }
 
     fn proc_matches(marker: &str) -> usize {
@@ -1285,5 +1462,325 @@ fake_acp.handle = handle
         );
 
         crate::acp::AcpClient::reset_session().await;
+    }
+
+    /// Given a live session whose agent ignores `session/cancel` and keeps
+    /// streaming the first turn until it answers that prompt normally
+    /// When the consumer drops the first turn's token stream after the first
+    /// token, starts a second turn on that same session, and collects it to
+    /// completion
+    /// Then the log has exactly one `session/cancel` for that session id, the
+    /// second turn ends with `Done` and exactly the configured second reply,
+    /// no first-reply token text appears in the second turn's events, and the
+    /// session is reused without another `initialize` or `session/new`.
+    #[tokio::test]
+    async fn dropping_ignored_cancel_stream_does_not_leak_into_next_turn() {
+        let _guard = crate::acp::TEST_ENV_LOCK.lock().unwrap(); // cargo test is parallel
+        let _env = EnvGuard::capture();
+        let s = Scratch::new("a4-c1-ignore-cancel");
+        let first_reply = "FIRST FIRST FIRST FIRST FIRST FIRST FIRST";
+        let second_reply = "SECOND REPLY";
+        let wrapper = write_wrapper(
+            &s,
+            WrapperOpts {
+                replies: vec![
+                    ScriptedReply {
+                        text: first_reply.to_string(),
+                        chunks: 10,
+                        delay: 0.08,
+                    },
+                    ScriptedReply {
+                        text: second_reply.to_string(),
+                        chunks: 2,
+                        delay: 0.05,
+                    },
+                ],
+                ..Default::default()
+            },
+        );
+        let cmd = command_line(&s, &wrapper);
+        let mut cfg = config(&s, first_reply, 10, "", json!({}));
+        cfg.env
+            .insert("FAKE_ACP_IGNORE_CANCEL".to_string(), "1".to_string());
+
+        let session = AgentSession::spawn(&cmd, cfg).await.unwrap();
+
+        let mut first = session.turn("first prompt").await.unwrap();
+        assert!(matches!(
+            first_token(&mut first).await.unwrap(),
+            StreamEvent::Token(_)
+        ));
+        drop(first);
+
+        let m = wait_for(&s.log(), |m| {
+            select(m, "in", "session/cancel").len() == 1 && prompt_indices(m).len() == 1
+        })
+        .await;
+        let cancels = select(&m, "in", "session/cancel");
+        assert_eq!(cancels.len(), 1);
+        assert_eq!(cancels[0]["params"]["sessionId"], session_id_from_log(&m));
+
+        let second_stream =
+            tokio::time::timeout(Duration::from_secs(10), session.turn("second prompt"))
+                .await
+                .expect("second turn must start")
+                .unwrap();
+        let second_events = tokio::time::timeout(Duration::from_secs(10), collect(second_stream))
+            .await
+            .expect("second turn must complete");
+        let texts = token_texts(&second_events);
+        assert_eq!(texts.join(""), second_reply);
+        assert!(texts.iter().all(|t| second_reply.contains(t.as_str())));
+        assert!(matches!(second_events.last(), Some(Ok(StreamEvent::Done))));
+
+        let m = wait_for(&s.log(), |m| prompt_indices(m).len() == 2).await;
+        let first_prompt_id = select(&m, "in", "session/prompt")[0]["id"].clone();
+        let m = wait_for(&s.log(), |m| {
+            m.iter().any(|e| {
+                e["direction"].as_str() == Some("out")
+                    && e["msg"]["id"] == first_prompt_id
+                    && e["msg"]["result"].is_object()
+            })
+        })
+        .await;
+
+        let p = prompt_indices(&m);
+        assert_eq!(updates_between(&m, p[1], m.len()), texts);
+        assert_eq!(select(&m, "in", "session/cancel").len(), 1);
+        assert_eq!(select(&m, "in", "initialize").len(), 1);
+        assert_eq!(select(&m, "in", "session/new").len(), 1);
+        let prompts = select(&m, "in", "session/prompt");
+        assert_eq!(prompts.len(), 2);
+        assert_eq!(prompts[1]["params"]["sessionId"], session_id_from_log(&m));
+    }
+
+    /// Given a live session whose agent streams several chunks for one turn
+    /// When the consumer cancels the turn mid-stream by dropping the stream
+    /// after the first token is observed
+    /// Then no token text from that turn appears in the next turn's events,
+    /// and a subsequent turn on the same session completes with its own full
+    /// reply and `Done`.
+    #[tokio::test]
+    async fn dropping_stream_mid_turn_stops_tokens_before_next_turn() {
+        let _guard = crate::acp::TEST_ENV_LOCK.lock().unwrap(); // cargo test is parallel
+        let _env = EnvGuard::capture();
+        let s = Scratch::new("a4-c2-mid-stream-drop");
+        let first_reply = "FIRST FIRST FIRST FIRST FIRST FIRST";
+        let second_reply = "SECOND TURN CLEAN";
+        let wrapper = write_wrapper(
+            &s,
+            WrapperOpts {
+                replies: vec![
+                    ScriptedReply {
+                        text: first_reply.to_string(),
+                        chunks: 8,
+                        delay: 0.10,
+                    },
+                    ScriptedReply {
+                        text: second_reply.to_string(),
+                        chunks: 2,
+                        delay: 0.05,
+                    },
+                ],
+                ..Default::default()
+            },
+        );
+        let cmd = command_line(&s, &wrapper);
+
+        let session = AgentSession::spawn(&cmd, config(&s, first_reply, 8, "", json!({})))
+            .await
+            .unwrap();
+
+        let mut first = session.turn("first prompt").await.unwrap();
+        assert!(matches!(
+            first_token(&mut first).await.unwrap(),
+            StreamEvent::Token(_)
+        ));
+        drop(first);
+
+        let m = wait_for(&s.log(), |m| {
+            select(m, "in", "session/cancel").len() == 1 && prompt_indices(m).len() == 1
+        })
+        .await;
+        let cancels = select(&m, "in", "session/cancel");
+        assert_eq!(cancels.len(), 1);
+        assert_eq!(cancels[0]["params"]["sessionId"], session_id_from_log(&m));
+
+        let second_stream =
+            tokio::time::timeout(Duration::from_secs(10), session.turn("second prompt"))
+                .await
+                .expect("second turn must start")
+                .unwrap();
+        let second_events = tokio::time::timeout(Duration::from_secs(10), collect(second_stream))
+            .await
+            .expect("second turn must complete");
+        let texts = token_texts(&second_events);
+        assert_eq!(texts.join(""), second_reply);
+        assert!(texts.iter().all(|t| second_reply.contains(t.as_str())));
+        assert!(matches!(second_events.last(), Some(Ok(StreamEvent::Done))));
+
+        let m = wait_for(&s.log(), |m| prompt_indices(m).len() == 2).await;
+        let first_prompt_id = select(&m, "in", "session/prompt")[0]["id"].clone();
+        let m = wait_for(&s.log(), |m| {
+            m.iter().any(|e| {
+                e["direction"].as_str() == Some("out")
+                    && e["msg"]["id"] == first_prompt_id
+                    && (e["msg"].get("result").is_some() || e["msg"].get("error").is_some())
+            })
+        })
+        .await;
+
+        let p = prompt_indices(&m);
+        assert_eq!(updates_between(&m, p[1], m.len()), texts);
+        assert_eq!(select(&m, "in", "session/cancel").len(), 1);
+        assert_eq!(select(&m, "in", "initialize").len(), 1);
+        assert_eq!(select(&m, "in", "session/new").len(), 1);
+    }
+
+    /// Given a live session whose agent never answers prompts
+    /// When the consumer drops a pending turn's stream, triggering cancel, and
+    /// the agent does not answer the cancelled prompt within the session's
+    /// resync limit
+    /// Then the next turn fails with an error instead of reusing the stuck
+    /// session, and no `session/prompt` for that next turn is written to the
+    /// agent log.
+    #[tokio::test]
+    async fn dropped_stream_without_resync_leaves_session_unusable() {
+        let _guard = crate::acp::TEST_ENV_LOCK.lock().unwrap(); // cargo test is parallel
+        let _env = EnvGuard::capture();
+        let s = Scratch::new("a4-c3-no-resync");
+        let wrapper = write_wrapper(&s, WrapperOpts::default());
+        let cmd = command_line(&s, &wrapper);
+        let mut cfg = config(&s, "never answered", 1, "", json!({}));
+        cfg.env
+            .insert("FAKE_ACP_NEVER".to_string(), "1".to_string());
+        cfg.env
+            .insert("FAKE_ACP_IGNORE_CANCEL".to_string(), "1".to_string());
+
+        let session = AgentSession::spawn(&cmd, cfg).await.unwrap();
+
+        let first = session.turn("first prompt").await.unwrap();
+        drop(first);
+
+        let m = wait_for(&s.log(), |m| {
+            select(m, "in", "session/cancel").len() == 1 && prompt_indices(m).len() == 1
+        })
+        .await;
+        let cancels = select(&m, "in", "session/cancel");
+        assert_eq!(cancels.len(), 1);
+        assert_eq!(cancels[0]["params"]["sessionId"], session_id_from_log(&m));
+
+        let next = tokio::time::timeout(Duration::from_secs(10), session.turn("second prompt"))
+            .await
+            .expect("next turn must not hang");
+
+        match next {
+            Err(_) => {}
+            Ok(stream) => {
+                let events = tokio::time::timeout(Duration::from_secs(10), collect(stream))
+                    .await
+                    .expect("next-turn stream must fail promptly");
+                assert!(
+                    events.iter().any(|e| e.is_err()),
+                    "unusable session must report an error, got {events:?}"
+                );
+                assert!(
+                    token_texts(&events).is_empty(),
+                    "unusable session must not deliver tokens"
+                );
+            }
+        }
+
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let m = messages(&s.log());
+        assert_eq!(
+            prompt_indices(&m).len(),
+            1,
+            "an unusable session must not send a prompt for the next turn"
+        );
+        assert_eq!(select(&m, "in", "session/cancel").len(), 1);
+        assert_eq!(select(&m, "in", "initialize").len(), 1);
+        assert_eq!(select(&m, "in", "session/new").len(), 1);
+    }
+
+    /// Given a live session draining a cancelled first turn while a second turn
+    /// is queued
+    /// When the queued second turn is dropped before the first turn's prompt
+    /// response arrives, and a third turn is started after resync completes
+    /// Then no prompt for the dropped second turn is sent to the agent, and the
+    /// third turn completes on the same session with only the third reply.
+    #[tokio::test]
+    async fn dropping_pending_turn_during_drain_does_not_start_it() {
+        let _guard = crate::acp::TEST_ENV_LOCK.lock().unwrap(); // cargo test is parallel
+        let _env = EnvGuard::capture();
+        let s = Scratch::new("a4-c4-drop-pending");
+        let first_reply = "FIRST FIRST FIRST FIRST FIRST FIRST";
+        let third_reply = "THIRD CLEAN";
+        let wrapper = write_wrapper(
+            &s,
+            WrapperOpts {
+                replies: vec![
+                    ScriptedReply {
+                        text: first_reply.to_string(),
+                        chunks: 8,
+                        delay: 0.08,
+                    },
+                    ScriptedReply {
+                        text: third_reply.to_string(),
+                        chunks: 2,
+                        delay: 0.05,
+                    },
+                ],
+                ..Default::default()
+            },
+        );
+        let cmd = command_line(&s, &wrapper);
+        let mut cfg = config(&s, first_reply, 8, "", json!({}));
+        cfg.env
+            .insert("FAKE_ACP_IGNORE_CANCEL".to_string(), "1".to_string());
+        let session = AgentSession::spawn(&cmd, cfg).await.unwrap();
+
+        let mut first = session.turn("first prompt").await.unwrap();
+        assert!(matches!(
+            first_token(&mut first).await.unwrap(),
+            StreamEvent::Token(_)
+        ));
+        drop(first);
+
+        wait_for(&s.log(), |m| select(m, "in", "session/cancel").len() == 1).await;
+
+        let second = session.turn("second prompt").await.unwrap();
+        drop(second);
+
+        let m = wait_for(&s.log(), |m| prompt_indices(m).len() == 1).await;
+        let first_prompt_id = select(&m, "in", "session/prompt")[0]["id"].clone();
+        wait_for(&s.log(), |m| {
+            m.iter().any(|e| {
+                e["direction"].as_str() == Some("out")
+                    && e["msg"]["id"] == first_prompt_id
+                    && e["msg"]["result"].is_object()
+            })
+        })
+        .await;
+
+        let third = tokio::time::timeout(Duration::from_secs(10), session.turn("third prompt"))
+            .await
+            .expect("third turn must start")
+            .unwrap();
+        let third_events = tokio::time::timeout(Duration::from_secs(10), collect(third))
+            .await
+            .expect("third turn must complete");
+        let texts = token_texts(&third_events);
+        assert_eq!(texts.join(""), third_reply);
+        assert!(matches!(third_events.last(), Some(Ok(StreamEvent::Done))));
+
+        let m = messages(&s.log());
+        let prompts = select(&m, "in", "session/prompt");
+        assert_eq!(prompts.len(), 2);
+        assert_eq!(prompts[0]["params"]["prompt"][0]["text"], "first prompt");
+        assert_eq!(prompts[1]["params"]["prompt"][0]["text"], "third prompt");
+        assert_eq!(select(&m, "in", "session/cancel").len(), 1);
+        assert_eq!(select(&m, "in", "initialize").len(), 1);
+        assert_eq!(select(&m, "in", "session/new").len(), 1);
     }
 }
