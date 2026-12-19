@@ -315,6 +315,10 @@ async fn run_session(
                             continue;
                         }
                         if draining_deadline.is_some() {
+                            if pending.is_some() {
+                                let _ = sink.send(Err(CloudError::Acp("agent session already has a pending turn".into())));
+                                continue;
+                            }
                             pending = Some((id, text, sink));
                             continue;
                         }
@@ -1782,5 +1786,84 @@ fake_acp.handle = handle_scripted
         assert_eq!(select(&m, "in", "session/cancel").len(), 1);
         assert_eq!(select(&m, "in", "initialize").len(), 1);
         assert_eq!(select(&m, "in", "session/new").len(), 1);
+    }
+
+    /// Given a live session draining a cancelled first turn while one second turn
+    /// is already queued
+    /// When a third turn is started before resync completes
+    /// Then the third turn is rejected with an error, the queued second turn
+    /// still completes with its own reply after resync, and no prompt for the
+    /// third turn is sent to the agent.
+    #[tokio::test]
+    async fn second_prompt_during_drain_is_rejected_without_overwriting_pending() {
+        let _guard = crate::acp::TEST_ENV_LOCK.lock().unwrap(); // cargo test is parallel
+        let _env = EnvGuard::capture();
+        let s = Scratch::new("a4-c5-pending-overwrite");
+        let first_reply = "FIRST FIRST FIRST FIRST FIRST FIRST";
+        let second_reply = "SECOND CLEAN";
+        let wrapper = write_wrapper(
+            &s,
+            WrapperOpts {
+                replies: vec![
+                    ScriptedReply {
+                        text: first_reply.to_string(),
+                        chunks: 8,
+                        delay: 0.08,
+                    },
+                    ScriptedReply {
+                        text: second_reply.to_string(),
+                        chunks: 2,
+                        delay: 0.05,
+                    },
+                ],
+                ..Default::default()
+            },
+        );
+        let cmd = command_line(&s, &wrapper);
+        let mut cfg = config(&s, first_reply, 8, "", json!({}));
+        cfg.env
+            .insert("FAKE_ACP_IGNORE_CANCEL".to_string(), "1".to_string());
+        let session = AgentSession::spawn(&cmd, cfg).await.unwrap();
+
+        let mut first = session.turn("first prompt").await.unwrap();
+        assert!(matches!(
+            first_token(&mut first).await.unwrap(),
+            StreamEvent::Token(_)
+        ));
+        drop(first);
+        wait_for(&s.log(), |m| select(m, "in", "session/cancel").len() == 1).await;
+
+        let second = session.turn("second prompt").await.unwrap();
+
+        let third = tokio::time::timeout(Duration::from_secs(10), session.turn("third prompt"))
+            .await
+            .expect("third turn must not hang");
+        match third {
+            Err(_) => {}
+            Ok(stream) => {
+                let events = tokio::time::timeout(Duration::from_secs(10), collect(stream))
+                    .await
+                    .expect("third turn stream must fail promptly");
+                assert!(
+                    events.iter().any(|e| e.is_err()),
+                    "second pending turn must be rejected, got {events:?}"
+                );
+                assert!(token_texts(&events).is_empty());
+            }
+        }
+
+        let second_events = tokio::time::timeout(Duration::from_secs(10), collect(second))
+            .await
+            .expect("queued second turn must complete");
+        let texts = token_texts(&second_events);
+        assert_eq!(texts.join(""), second_reply);
+        assert!(matches!(second_events.last(), Some(Ok(StreamEvent::Done))));
+
+        let m = messages(&s.log());
+        let prompts = select(&m, "in", "session/prompt");
+        assert_eq!(prompts.len(), 2);
+        assert_eq!(prompts[0]["params"]["prompt"][0]["text"], "first prompt");
+        assert_eq!(prompts[1]["params"]["prompt"][0]["text"], "second prompt");
+        assert_eq!(select(&m, "in", "session/cancel").len(), 1);
     }
 }
