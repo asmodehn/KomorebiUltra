@@ -86,6 +86,16 @@ pub(super) fn record_acp(id: &str, record: &AcpTurnRecord) {
     }
 }
 
+fn strip_acp_record_if_cancelled(line: &mut Value, cancelled: bool) {
+    if cancelled {
+        if let Some(obj) = line.as_object_mut() {
+            obj.remove("session_prompt_text");
+            obj.remove("system_roles");
+            obj.remove("system_message_count");
+        }
+    }
+}
+
 /// Feeds one outbound chat event; writes the line when the turn ends.
 pub(super) fn observe(app: &AppHandle<Wry>, evt: &ChatEventOut) {
     let Some(path) = path() else { return };
@@ -103,13 +113,7 @@ pub(super) fn observe(app: &AppHandle<Wry>, evt: &ChatEventOut) {
     // Cancel can be observed after the turn was recorded but before Done is
     // written. A cancelled turn was not delivered, so its review metadata must
     // not appear even though the producer attached it.
-    if cancelled {
-        if let Some(obj) = line.as_object_mut() {
-            obj.remove("session_prompt_text");
-            obj.remove("system_roles");
-            obj.remove("system_message_count");
-        }
-    }
+    strip_acp_record_if_cancelled(&mut line, cancelled);
     if let Some(reply) = line["reply"].as_str() {
         line["spoken"] = json!(sanitize_for_tts(reply));
     }
@@ -638,5 +642,36 @@ mod tests {
         assert!(early.get("system_roles").is_none());
         assert!(early.get("system_message_count").is_none());
         assert!(r.pending.is_empty());
+    }
+
+    /// Given a finished ACP turn line that carries session prompt metadata
+    /// When the turn is marked cancelled before write
+    /// Then the ACP metadata fields are removed and other fields remain.
+    #[test]
+    fn strips_acp_metadata_when_cancelled() {
+        let mut line = json!({
+            "prompt": "hi",
+            "reply": "partial",
+            "session_prompt_text": "full prompt",
+            "system_roles": ["system", "system"],
+            "system_message_count": 2,
+            "cancelled": false,
+        });
+        strip_acp_record_if_cancelled(&mut line, true);
+        assert!(line.get("session_prompt_text").is_none());
+        assert!(line.get("system_roles").is_none());
+        assert!(line.get("system_message_count").is_none());
+        assert_eq!(line["prompt"], "hi");
+        assert_eq!(line["cancelled"], false);
+
+        let mut line2 = json!({
+            "session_prompt_text": "full prompt",
+            "system_roles": ["system"],
+            "system_message_count": 1,
+        });
+        strip_acp_record_if_cancelled(&mut line2, false);
+        assert_eq!(line2["session_prompt_text"], "full prompt");
+        assert_eq!(line2["system_roles"], json!(["system"]));
+        assert_eq!(line2["system_message_count"], 1);
     }
 }
