@@ -300,7 +300,11 @@ async fn run_session(
             _ = drain_sleep, if draining_deadline.is_some() => {
                 // The agent did not answer the cancelled prompt in time.
                 dead = true;
-                active = None;
+                if let Some((_, Some(sink))) = active.take() {
+                    let _ = sink.send(Err(CloudError::Acp(
+                        "agent session did not resync after cancel".into(),
+                    )));
+                }
                 draining_deadline = None;
                 if let Some((_, _, sink)) = pending.take() {
                     let _ = sink.send(Err(CloudError::Acp("agent session did not resync after cancel".into())));
@@ -338,6 +342,9 @@ async fn run_session(
                             json!({ "sessionId": session_id }),
                         );
                         let _ = super::write_msg(&mut stdin, &req).await;
+                        if active.as_ref().is_some() && draining_deadline.is_none() {
+                            draining_deadline = Some(tokio::time::Instant::now() + RESYNC_TIMEOUT);
+                        }
                     }
                     SessionCmd::DropCancel { id } => {
                         if pending.as_ref().is_some_and(|(p, _, _)| *p == id) {
@@ -395,6 +402,14 @@ async fn run_session(
                     if draining_deadline.is_some() {
                         // Cancelled prompt finally answered: session is usable again.
                         draining_deadline = None;
+                        if let Some(sink) = sink {
+                            if let Some(err) = msg.get("error") {
+                                let text = err["message"].as_str().unwrap_or("unknown error");
+                                let _ = sink.send(Err(CloudError::Acp(text.to_string())));
+                            } else {
+                                let _ = sink.send(Ok(StreamEvent::Done));
+                            }
+                        }
                         if let Some((pid, text, psink)) = pending.take() {
                             if dead || psink.is_closed() {
                                 if !dead {
@@ -410,7 +425,7 @@ async fn run_session(
                                 }
                             }
                         }
-                        // Drained: drop sink (already None on drop-cancel path).
+                        // Drained.
                         continue;
                     }
                     if let Some(sink) = sink {
@@ -1864,6 +1879,60 @@ fake_acp.handle = handle_scripted
         assert_eq!(prompts.len(), 2);
         assert_eq!(prompts[0]["params"]["prompt"][0]["text"], "first prompt");
         assert_eq!(prompts[1]["params"]["prompt"][0]["text"], "second prompt");
+        assert_eq!(select(&m, "in", "session/cancel").len(), 1);
+    }
+
+    /// Given a live session whose agent never answers prompts
+    /// When the consumer calls cancel() and the agent does not answer the
+    /// cancelled prompt within the session's resync limit
+    /// Then the cancelled turn ends with an error, the next turn fails with an
+    /// error instead of reusing the stuck session, and no prompt for that next
+    /// turn is written to the agent log.
+    #[tokio::test]
+    async fn explicit_cancel_without_resync_leaves_session_unusable() {
+        let _guard = crate::acp::TEST_ENV_LOCK.lock().unwrap(); // cargo test is parallel
+        let _env = EnvGuard::capture();
+        let s = Scratch::new("a4-c6-cancel-no-resync");
+        let wrapper = write_wrapper(&s, WrapperOpts::default());
+        let cmd = command_line(&s, &wrapper);
+        let mut cfg = config(&s, "never answered", 1, "", json!({}));
+        cfg.env
+            .insert("FAKE_ACP_NEVER".to_string(), "1".to_string());
+        cfg.env
+            .insert("FAKE_ACP_IGNORE_CANCEL".to_string(), "1".to_string());
+
+        let session = AgentSession::spawn(&cmd, cfg).await.unwrap();
+        let first = session.turn("first prompt").await.unwrap();
+
+        wait_for(&s.log(), |m| prompt_indices(m).len() == 1).await;
+        session.cancel().await.unwrap();
+
+        let first_events = tokio::time::timeout(Duration::from_secs(10), collect(first))
+            .await
+            .expect("cancelled turn must end after resync timeout");
+        assert!(
+            first_events.iter().any(|e| e.is_err()),
+            "cancelled turn must end with error, got {first_events:?}"
+        );
+        assert!(token_texts(&first_events).is_empty());
+
+        let next = tokio::time::timeout(Duration::from_secs(10), session.turn("second prompt"))
+            .await
+            .expect("next turn must not hang");
+        match next {
+            Err(_) => {}
+            Ok(stream) => {
+                let events = tokio::time::timeout(Duration::from_secs(10), collect(stream))
+                    .await
+                    .expect("next-turn stream must fail promptly");
+                assert!(events.iter().any(|e| e.is_err()));
+                assert!(token_texts(&events).is_empty());
+            }
+        }
+
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let m = messages(&s.log());
+        assert_eq!(prompt_indices(&m).len(), 1);
         assert_eq!(select(&m, "in", "session/cancel").len(), 1);
     }
 }
